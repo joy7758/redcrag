@@ -66,6 +66,7 @@ type Receipt struct {
 
 type VerifyOptions struct {
 	PinnedPublicKeyHex    string
+	RequirePinnedPub      bool
 	ExpectedProjectName   string
 	ExpectedHeadCommitSHA string
 	ExpectedDiffSHA256    string
@@ -73,7 +74,23 @@ type VerifyOptions struct {
 	RequireCINotary       bool
 }
 
+var lowOrderEd25519PubKeys = map[string]bool{
+	"0000000000000000000000000000000000000000000000000000000000000000": true,
+	"0100000000000000000000000000000000000000000000000000000000000000": true,
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f": true,
+	"0000000000000000000000000000000000000000000000000000000000000080": true,
+	"0100000000000000000000000000000000000000000000000000000000000080": true,
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff": true,
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05": true,
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85": true,
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a": true,
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa": true,
+}
+
 func GenerateKeypair(keyDir string) (pubHex string, err error) {
+	if st, serr := os.Lstat(keyDir); serr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("密钥目录不得为符号链接")
+	}
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		return "", err
 	}
@@ -83,11 +100,11 @@ func GenerateKeypair(keyDir string) (pubHex string, err error) {
 	}
 	privPath := filepath.Join(keyDir, "ed25519.key")
 	pubPath := filepath.Join(keyDir, "ed25519.pub")
-	if err := os.WriteFile(privPath, []byte(hex.EncodeToString(priv)+"\n"), 0o600); err != nil {
+	if err := writeFileSafeNoSymlink(privPath, []byte(hex.EncodeToString(priv)+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	pubHex = hex.EncodeToString(pub)
-	if err := os.WriteFile(pubPath, []byte(pubHex+"\n"), 0o644); err != nil {
+	if err := writeFileSafeNoSymlink(pubPath, []byte(pubHex+"\n"), 0o644); err != nil {
 		return "", err
 	}
 	return pubHex, nil
@@ -264,6 +281,34 @@ func SignReceipt(r *Receipt, priv ed25519.PrivateKey) error {
 	return nil
 }
 
+func UnmarshalStrictReceipt(raw []byte) (*Receipt, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return nil, errors.New("无效的验货单 JSON 结构")
+	}
+	required := []string{
+		"schema_version", "project_name", "head_commit_sha", "diff_sha256", "spec_sha256", "spec_files",
+		"checked_at", "verdict", "trust_tier", "notary_provider", "builder_family", "reviewer_family",
+		"can_self_approve", "test_command", "test_exit_code", "test_output_sha256", "changed_files",
+		"items", "public_key_hex", "payload_sha256", "signature_hex",
+	}
+	for _, k := range required {
+		val, ok := top[k]
+		if !ok || len(val) == 0 || string(val) == "null" {
+			return nil, fmt.Errorf("验货单缺少必要字段或为空值: %s", k)
+		}
+	}
+	var selfApp bool
+	if err := json.Unmarshal(top["can_self_approve"], &selfApp); err != nil || selfApp {
+		return nil, errors.New("契约违规: can_self_approve 必须显式为 boolean false")
+	}
+	var rec Receipt
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
 func VerifyReceipt(r *Receipt, pinnedPubHex string) error {
 	return VerifyReceiptWithOptions(r, VerifyOptions{PinnedPublicKeyHex: pinnedPubHex})
 }
@@ -277,6 +322,19 @@ func VerifyReceiptWithOptions(r *Receipt, opt VerifyOptions) error {
 	}
 	if r.CanSelfApprove {
 		return errors.New("契约违规: can_self_approve 必须为 false")
+	}
+	if r.Verdict != "PASS" && r.Verdict != "BLOCK" {
+		return fmt.Errorf("无效的验货结论 verdict: %s", r.Verdict)
+	}
+	for _, it := range r.Items {
+		switch it.Status {
+		case "PASS", "BLOCK", "WARN", "SKIPPED":
+		default:
+			return fmt.Errorf("无效的核查条目状态 %s (%s)", it.Status, it.Code)
+		}
+		if it.Status == "BLOCK" && r.Verdict != "BLOCK" {
+			return fmt.Errorf("验货单逻辑矛盾: 条目 %s 为 BLOCK 但顶层结论为 %s", it.Code, r.Verdict)
+		}
 	}
 	if r.TrustTier != TrustTierLocal && r.TrustTier != TrustTierCI {
 		return fmt.Errorf("不支持的信任等级 trust_tier: %s", r.TrustTier)
@@ -297,8 +355,14 @@ func VerifyReceiptWithOptions(r *Receipt, opt VerifyOptions) error {
 		return fmt.Errorf("重放拦截: spec_sha256 不匹配 (期望 %s，实际 %s)", opt.ExpectedSpecSHA256, r.SpecSHA256)
 	}
 	pubHex := strings.TrimSpace(r.PublicKeyHex)
+	if (opt.RequirePinnedPub || opt.PinnedPublicKeyHex != "") && strings.TrimSpace(opt.PinnedPublicKeyHex) == "" {
+		return errors.New("指定公钥固定校验但公钥内容为空")
+	}
 	if opt.PinnedPublicKeyHex != "" && !strings.EqualFold(strings.TrimSpace(opt.PinnedPublicKeyHex), pubHex) {
 		return errors.New("公钥指纹与指定可信公钥不一致，疑似替换密钥伪造")
+	}
+	if lowOrderEd25519PubKeys[strings.ToLower(pubHex)] {
+		return errors.New("拒绝低阶或全零退化 Ed25519 公钥")
 	}
 	pubBytes, err := hex.DecodeString(pubHex)
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
@@ -318,6 +382,35 @@ func VerifyReceiptWithOptions(r *Receipt, opt VerifyOptions) error {
 	return nil
 }
 
+func escapeMarkdownInline(s string) string {
+	r := strings.NewReplacer(
+		"\r", " ",
+		"\n", " ",
+		"\\", "\\\\",
+		"`", "\\`",
+		"*", "\\*",
+		"_", "\\_",
+		"[", "\\[",
+		"]", "\\]",
+		"<", "&lt;",
+		">", "&gt;",
+		"|", "\\|",
+	)
+	return r.Replace(s)
+}
+
+func escapeMarkdownCode(s string) string {
+	r := strings.NewReplacer(
+		"\r", " ",
+		"\n", " ",
+		"`", "'",
+		"<", "&lt;",
+		">", "&gt;",
+		"|", "\\|",
+	)
+	return r.Replace(s)
+}
+
 func RenderPRCommentMD(r *Receipt) string {
 	statusEmoji := "✅ PASS"
 	if r.Verdict != "PASS" {
@@ -325,21 +418,25 @@ func RenderPRCommentMD(r *Receipt) string {
 	}
 	trustLabel := "⚠️ **本地自查单 · 未经独立后台公证** (`LOCAL_SELF_CHECK`)"
 	if r.TrustTier == TrustTierCI {
-		trustLabel = fmt.Sprintf("🛡️ **独立隔离流水线公证** (`ISOLATED_CI_NOTARY` · `%s`)", r.NotaryProvider)
+		trustLabel = fmt.Sprintf("🛡️ **独立隔离流水线公证** (`ISOLATED_CI_NOTARY` · `%s`)", escapeMarkdownCode(r.NotaryProvider))
+	}
+	specFilesEscaped := make([]string, 0, len(r.SpecFiles))
+	for _, sf := range r.SpecFiles {
+		specFilesEscaped = append(specFilesEscaped, escapeMarkdownInline(sf))
 	}
 	var b strings.Builder
 	b.WriteString("## 红岩 RedCrag · AI 代码验货单\n\n")
 	fmt.Fprintf(&b, "- **核验结论**：`%s`\n", statusEmoji)
 	fmt.Fprintf(&b, "- **公证等级**：%s\n", trustLabel)
-	fmt.Fprintf(&b, "- **项目 / 提交**：`%s` @ `%s`\n", r.ProjectName, shortHex(r.HeadCommitSHA, 12))
-	fmt.Fprintf(&b, "- **变更指纹 (`diff_sha256`)**：`%s`\n", shortHex(r.DiffSHA256, 16))
-	fmt.Fprintf(&b, "- **需求规格指纹 (`spec_sha256`)**：`%s` (%s)\n", shortHex(r.SpecSHA256, 16), nonEmpty(strings.Join(r.SpecFiles, ", "), "未检测到规格文档"))
-	fmt.Fprintf(&b, "- **真实测试复跑**：退出码 `%d` · 输出指纹 `%s`\n", r.TestExitCode, nonEmpty(shortHex(r.TestOutputSHA256, 16), "未执行"))
-	fmt.Fprintf(&b, "- **施工 → 验货模型**：`%s` → `%s`（`can_self_approve: false`）\n\n", nonEmpty(r.BuilderFamily, "未声明"), nonEmpty(r.ReviewerFamily, "仅本地硬锁"))
+	fmt.Fprintf(&b, "- **项目 / 提交**：`%s` @ `%s`\n", escapeMarkdownCode(r.ProjectName), escapeMarkdownCode(shortHex(r.HeadCommitSHA, 12)))
+	fmt.Fprintf(&b, "- **变更指纹 (`diff_sha256`)**：`%s`\n", escapeMarkdownCode(shortHex(r.DiffSHA256, 16)))
+	fmt.Fprintf(&b, "- **需求规格指纹 (`spec_sha256`)**：`%s` (%s)\n", escapeMarkdownCode(shortHex(r.SpecSHA256, 16)), nonEmpty(strings.Join(specFilesEscaped, ", "), "未检测到规格文档"))
+	fmt.Fprintf(&b, "- **真实测试复跑**：退出码 `%d` · 输出指纹 `%s`\n", r.TestExitCode, escapeMarkdownCode(nonEmpty(shortHex(r.TestOutputSHA256, 16), "未执行")))
+	fmt.Fprintf(&b, "- **施工 → 验货模型**：`%s` → `%s`（`can_self_approve: false`）\n\n", escapeMarkdownCode(nonEmpty(r.BuilderFamily, "未声明")), escapeMarkdownCode(nonEmpty(r.ReviewerFamily, "仅本地硬锁")))
 
 	b.WriteString("| 核查项 | 状态 | 详细说明 |\n| :--- | :--- | :--- |\n")
 	for _, it := range r.Items {
-		st := it.Status
+		st := escapeMarkdownInline(it.Status)
 		switch it.Status {
 		case "PASS":
 			st = "✅ PASS"
@@ -350,13 +447,11 @@ func RenderPRCommentMD(r *Receipt) string {
 		case "SKIPPED":
 			st = "⏭️ SKIPPED"
 		}
-		summary := strings.ReplaceAll(it.Summary, "|", "\\|")
-		summary = strings.ReplaceAll(summary, "\n", " ")
-		fmt.Fprintf(&b, "| %s (`%s`) | %s | %s |\n", it.Title, it.Code, st, summary)
+		fmt.Fprintf(&b, "| %s (`%s`) | %s | %s |\n", escapeMarkdownInline(it.Title), escapeMarkdownCode(it.Code), st, escapeMarkdownInline(it.Summary))
 	}
 	b.WriteString("\n---\n")
-	fmt.Fprintf(&b, "- **内容摘要 (`payload_sha256`)**：`%s`\n", r.PayloadSHA256)
-	fmt.Fprintf(&b, "- **Ed25519 公钥**：`%s`\n", shortHex(r.PublicKeyHex, 24))
+	fmt.Fprintf(&b, "- **内容摘要 (`payload_sha256`)**：`%s`\n", escapeMarkdownCode(r.PayloadSHA256))
+	fmt.Fprintf(&b, "- **Ed25519 公钥**：`%s`\n", escapeMarkdownCode(shortHex(r.PublicKeyHex, 24)))
 	b.WriteString("- **离线验真**：`rc verify receipt.json --pub ed25519.pub` 或浏览器直接打开 `receipt.html`\n")
 	return b.String()
 }
@@ -894,6 +989,19 @@ func RenderReceiptHTML(r *Receipt) string {
     "items","public_key_hex","payload_sha256","signature_hex"
   ];
 
+  const LOW_ORDER_PUBS = new Set([
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "0100000000000000000000000000000000000000000000000000000000000080",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"
+  ]);
+
   function canonicalPayloadJSON(obj) {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
       throw new Error("无效的验货单 JSON 对象");
@@ -909,7 +1017,10 @@ func RenderReceiptHTML(r *Receipt) string {
     if (obj.can_self_approve !== false) {
       throw new Error("契约违规: can_self_approve 必须为 false");
     }
-    if (!Number.isInteger(obj.test_exit_code)) {
+    if (obj.verdict !== "PASS" && obj.verdict !== "BLOCK") {
+      throw new Error("无效的验货单 verdict");
+    }
+    if (!Number.isSafeInteger(obj.test_exit_code)) {
       throw new Error("test_exit_code 字段类型无效");
     }
     if (!Array.isArray(obj.spec_files) || !Array.isArray(obj.changed_files) || !Array.isArray(obj.items)) {
@@ -919,6 +1030,12 @@ func RenderReceiptHTML(r *Receipt) string {
       if (!it || typeof it !== "object" || typeof it.code !== "string" || typeof it.title !== "string" ||
           typeof it.status !== "string" || typeof it.summary !== "string") {
         throw new Error("核查条目格式无效");
+      }
+      if (!["PASS", "BLOCK", "WARN", "SKIPPED"].includes(it.status)) {
+        throw new Error("核查条目包含未识别状态: " + it.status);
+      }
+      if (it.status === "BLOCK" && obj.verdict !== "BLOCK") {
+        throw new Error("验货单逻辑矛盾: 含 BLOCK 项但结论非 BLOCK");
       }
       return { code: it.code, title: it.title, status: it.status, summary: it.summary };
     });
@@ -965,6 +1082,9 @@ func RenderReceiptHTML(r *Receipt) string {
     const recomputedHex = bytesToHex(digestBytes);
     if (recomputedHex.toLowerCase() !== parsed.payload_sha256.toLowerCase()) {
       return { valid: false, reason: "内容 SHA-256 摘要不匹配", data: parsed, engine: "SHA-256" };
+    }
+    if (LOW_ORDER_PUBS.has(parsed.public_key_hex.toLowerCase())) {
+      return { valid: false, reason: "拒绝低阶或全零退化 Ed25519 公钥", data: parsed, engine: "KeyCheck" };
     }
     const pubBytes = hexToBytes(parsed.public_key_hex);
     const sigBytes = hexToBytes(parsed.signature_hex);
@@ -1075,8 +1195,9 @@ func RenderReceiptHTML(r *Receipt) string {
       const tdTitle = el("td");
       tdTitle.appendChild(el("div", "", it.title));
       tdTitle.appendChild(el("div", "mono", it.code));
-      let stCls = "st-pass", stTxt = "通过 (PASS)";
-      if (it.status === "BLOCK") { stCls = "st-block"; stTxt = "拦截 (BLOCK)"; }
+      let stCls = "st-block", stTxt = "异常 (" + it.status + ")";
+      if (it.status === "PASS") { stCls = "st-pass"; stTxt = "通过 (PASS)"; }
+      else if (it.status === "BLOCK") { stCls = "st-block"; stTxt = "拦截 (BLOCK)"; }
       else if (it.status === "WARN") { stCls = "st-warn"; stTxt = "告警 (WARN)"; }
       else if (it.status === "SKIPPED") { stCls = "st-skip"; stTxt = "未启用"; }
       const tdSt = el("td", stCls, stTxt);

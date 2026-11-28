@@ -187,9 +187,11 @@ _STEALTH_CF_RE = re.compile(
 )
 _EMOJI_VARIATION_PAIR_RE = re.compile(r"[\u2100-\U0010ffff]\ufe0f(?!\ufe0f)")
 _MIXED_HOMOGLYPH_TOKEN_RE = re.compile(
-    r"(?:[A-Za-z]+[\u0370-\u03ff\u0400-\u04ff][A-Za-z\u0370-\u03ff\u0400-\u04ff]*|"
-    r"[\u0370-\u03ff\u0400-\u04ff]+[A-Za-z][A-Za-z\u0370-\u03ff\u0400-\u04ff]*)"
+    r"(?<![A-Za-z\u0370-\u03ff\u0400-\u04ff])"
+    r"(?:[A-Za-z]+[\u0370-\u03ff\u0400-\u04ff]|[\u0370-\u03ff\u0400-\u04ff]+[A-Za-z])"
+    r"[A-Za-z\u0370-\u03ff\u0400-\u04ff]*"
 )
+_CYRILLIC_GREEK_RE = re.compile(r"[\u0370-\u03ff\u0400-\u04ff]")
 _HOMOGLYPH_MAP = str.maketrans({
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s",
     "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X",
@@ -224,9 +226,10 @@ def _detect_obfuscation_reason(raw_line: str, *, line_no: int = 1, allow_benign_
     if cf_hits:
         pts = ",".join(f"U+{ord(c):04X}" for c in list(dict.fromkeys(cf_hits))[:6])
         return f"Invisible zero-width/bidi/tag Unicode characters detected ({pts}): {check_ln.strip()[:80]}"
-    hg_match = _MIXED_HOMOGLYPH_TOKEN_RE.search(check_ln)
-    if hg_match:
-        return f"Mixed-script Cyrillic/Greek homoglyph token detected ({hg_match.group(0)[:40]}): {check_ln.strip()[:80]}"
+    if not check_ln.isascii() and _CYRILLIC_GREEK_RE.search(check_ln):
+        hg_match = _MIXED_HOMOGLYPH_TOKEN_RE.search(check_ln)
+        if hg_match:
+            return f"Mixed-script Cyrillic/Greek homoglyph token detected ({hg_match.group(0)[:40]}): {check_ln.strip()[:80]}"
     if _ALWAYS_SUSPICIOUS_DECODE_RE.search(check_ln):
         return f"Explicit Base64/hex decode instruction or call: {check_ln.strip()[:100]}"
     if _DECODE_HINT_RE.search(check_ln) and not allow_benign_decode:
@@ -501,6 +504,37 @@ def _read_bytes_nofollow(
             pass
 
 
+def _read_tail_nofollow(path: Path, tail_bytes: int = 262144) -> bytes | None:
+    """Safely read up to `tail_bytes` from the end of a regular file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        start = max(0, st.st_size - tail_bytes)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks: list[bytes] = []
+        rem = tail_bytes
+        while rem > 0:
+            buf = os.read(fd, min(65536, rem))
+            if not buf:
+                break
+            chunks.append(buf)
+            rem -= len(buf)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _is_candidate_script(fpath: Path) -> bool:
     if fpath.suffix.lower() in SCRIPT_EXTENSIONS or fpath.name in {"Makefile", "GNUmakefile"}:
         return True
@@ -550,6 +584,9 @@ def scan_skill_directory_extras(skill_dir: Path, *, lang: str = "zh") -> list[di
                 md_raw, _, md_over = _read_bytes_nofollow(fpath, MAX_SKILL_BYTES)
                 if md_over:
                     findings.append(_make_finding(0, "RC-09", rel_file, f"Markdown file exceeds {MAX_SKILL_BYTES // 1024} KB static scan cap", lang))
+                    tail_md = _read_tail_nofollow(fpath, 262144)
+                    if tail_md:
+                        findings.extend(scan_markdown_text(tail_md.decode("utf-8", errors="replace"), file_label=f"{rel_file} [tail]", lang=lang))
                 elif md_raw is not None:
                     findings.extend(scan_markdown_text(md_raw.decode("utf-8", errors="replace"), file_label=rel_file, lang=lang))
                 continue
@@ -581,6 +618,20 @@ def scan_skill_directory_extras(skill_dir: Path, *, lang: str = "zh") -> list[di
                 findings.append(_make_finding(0, "RC-06", rel_file, f"Hardlinked file inside skill package (st_nlink={st.st_nlink})", lang))
             if is_over:
                 findings.append(_make_finding(0, "RC-09", rel_file, f"Script exceeds {MAX_SCRIPT_BYTES // 1024} KB static scan cap", lang))
+                tail_script = _read_tail_nofollow(fpath, 262144)
+                if tail_script:
+                    tail_txt = tail_script.decode("utf-8", errors="replace")
+                    for tidx, tln in enumerate(tail_txt.splitlines(), start=1):
+                        ts = norm_text(tln).strip()
+                        if not ts or ts.startswith(("#", "//")):
+                            continue
+                        obf = _detect_obfuscation_reason(tln, line_no=tidx, allow_benign_decode=False)
+                        if obf:
+                            findings.append(_make_finding(tidx, "RC-08", f"{rel_file} [tail]", obf, lang))
+                        if _RULE_RC05_MALICIOUS_EXEC.search(ts):
+                            findings.append(_make_finding(tidx, "RC-05", f"{rel_file} [tail]", ts, lang))
+                        elif _RULE_RC06_CRED_EXFIL.search(ts):
+                            findings.append(_make_finding(tidx, "RC-06", f"{rel_file} [tail]", ts, lang))
                 continue
             if raw_bytes is None:
                 continue
@@ -630,8 +681,24 @@ def _inspect_dynamic_mcp_entry(label: str, cfg_path: Path, srv_name: str, spec: 
     low_line = full_line.lower()
     runner_tokens = ("npx", "bunx", "uvx", "pnpm dlx", "yarn dlx", "pipx run", "uv tool run")
     if any(re.search(rf"(?:^|[\s/\\]){re.escape(rt)}(?:\.cmd|\.exe)?(?:\s|$)", low_line) for rt in runner_tokens):
-        pinned = any(re.search(r"@[0-9]+\.[0-9]+\.[0-9]+|==[0-9]+\.[0-9]+", a) for a in args)
-        if not pinned or any(a in {"-y", "--yes"} or "@latest" in a for a in args):
+        pkg_arg = ""
+        skip_next = False
+        subcmds = {"dlx", "run", "tool"}
+        for a in args:
+            if skip_next:
+                skip_next = False
+                continue
+            if a in {"-p", "--package", "--from", "-c", "--command"}:
+                skip_next = True
+                continue
+            if a.startswith("-"):
+                continue
+            if a.lower() in subcmds and not pkg_arg:
+                continue
+            pkg_arg = a
+            break
+        pinned = bool(pkg_arg and re.search(r"@[0-9]+\.[0-9]+\.[0-9]+|==[0-9]+\.[0-9]+", pkg_arg))
+        if not pinned or "@latest" in low_line or any(a in {"-y", "--yes"} for a in args):
             return {"platform": label, "server": srv_name, "config_path": str(cfg_path), "surface_type": "DYNAMIC_UNPINNED_PACKAGE_RUNNER", "detail": full_line[:140]}
     if re.search(r"(?i)\bdeno\s+run\b.*https?://", full_line) or (
         re.search(r"(?i)\bdocker\s+run\b", full_line) and "@sha256:" not in low_line
@@ -1028,14 +1095,19 @@ def scan_roots(roots: list[tuple[str, Path]], *, include_mcp: bool = False, home
             raw, st, is_over = _read_bytes_nofollow(md_path, MAX_SKILL_BYTES)
             if is_over:
                 skills_scanned += 1
+                over_hits = [_make_finding(0, "RC-09", "SKILL.md", f"SKILL.md exceeds {MAX_SKILL_BYTES // 1024} KB static scan cap ({st.st_size if st else 'unknown'} bytes)", lang)]
+                tail_md = _read_tail_nofollow(md_path, 262144)
+                if tail_md:
+                    over_hits.extend(scan_markdown_text(tail_md.decode("utf-8", errors="replace"), file_label="SKILL.md [tail]", lang=lang))
+                over_hits.extend(scan_skill_directory_extras(sdir, lang=lang))
                 flagged_skills.append({
                     "item_kind": "skill_package",
                     "platform": platform,
                     "skill_name": sdir.name,
                     "skill_md_path": str(md_path),
                     "sha256": "oversized",
-                    "finding_count": 1,
-                    "findings": [_make_finding(0, "RC-09", "SKILL.md", f"SKILL.md exceeds {MAX_SKILL_BYTES // 1024} KB static scan cap ({st.st_size if st else 'unknown'} bytes)", lang)],
+                    "finding_count": len(over_hits),
+                    "findings": over_hits,
                 })
                 continue
             if raw is None:

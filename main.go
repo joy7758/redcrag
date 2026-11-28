@@ -92,7 +92,7 @@ func cmdKeygen(args []string) error {
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "目标 Git 仓库目录")
-	builder := fs.String("builder", "claude", "主力写码 AI 家族（claude|codex|gemini）")
+	builder := fs.String("builder", "claude", "主力写码 AI 家族（claude|codex|gemini|cursor）")
 	keep := fs.String("keep", "", "禁止 AI 偷删的必留业务字段或函数名（逗号分隔）")
 	spec := fs.String("spec", "", "需求规格文档路径（默认自动读取 AGENTS.md / CLAUDE.md）")
 	keyDir := fs.String("key-dir", "", "Ed25519 密钥目录（默认写入 .git/redcrag-keys）")
@@ -115,13 +115,15 @@ func cmdInit(args []string) error {
 		return err
 	}
 	rulesBytes, _ := json.MarshalIndent(rules, "", "  ")
-	if err := os.WriteFile(filepath.Join(absRepo, ".redcrag-rules.json"), append(rulesBytes, '\n'), 0o644); err != nil {
+	if err := writeFileSafeNoSymlink(filepath.Join(absRepo, ".redcrag-rules.json"), append(rulesBytes, '\n'), 0o644); err != nil {
 		return err
 	}
-	hooksDir := filepath.Join(absRepo, ".git", "hooks")
-	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
+	if hookPath := resolvePreCommitHookPath(absRepo); hookPath != "" {
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			return err
+		}
 		hookScript := "#!/bin/sh\nset -e\nROOT=\"$(git rev-parse --show-toplevel)\"\nif command -v rc >/dev/null 2>&1; then\n  rc check --repo \"$ROOT\"\nelif command -v redcrag >/dev/null 2>&1; then\n  redcrag check --repo \"$ROOT\"\nelse\n  echo \"redcrag: 未在 PATH 找到 rc 或 redcrag\" >&2\n  exit 1\nfi\n"
-		if err := os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte(hookScript), 0o755); err != nil {
+		if err := writeFileSafeNoSymlink(hookPath, []byte(hookScript), 0o755); err != nil {
 			return err
 		}
 	}
@@ -141,9 +143,10 @@ func cmdCheck(args []string) error {
 	spec := fs.String("spec", "", "需求规格文档路径（默认自动读取 AGENTS.md / CLAUDE.md 并计算 spec_sha256）")
 	notaryMode := fs.String("notary-mode", "local", "公证模式（local|ci）")
 	allowTestUpdate := fs.Bool("allow-test-update", false, "显式允许本次提交新增或修改测试文件")
+	allowRulesUpdate := fs.Bool("allow-rules-update", false, "显式允许本次提交修改 .redcrag-rules.json 或基准规格文档")
 	testCmd := fs.String("test-cmd", "", "交活时在干净子进程中必须真实跑过的测试命令")
-	builder := fs.String("builder", "", "覆盖主力施工 AI 家族（claude|codex|gemini）")
-	reviewer := fs.String("reviewer", "none", "交叉验货 AI（none|auto|codex|gemini|claude）")
+	builder := fs.String("builder", "", "覆盖主力施工 AI 家族（claude|codex|gemini|cursor）")
+	reviewer := fs.String("reviewer", "none", "交叉验货 AI（none|auto|codex|gemini|claude|cursor）")
 	reviewerModel := fs.String("expected-model", "", "期望验货模型名称（用于拦截上游偷偷降级）")
 	reviewerCmd := fs.String("reviewer-cmd", "", "自定义只读验货命令（从 stdin 读取上下文并输出 JSON）")
 	keyDir := fs.String("key-dir", "", "Ed25519 私钥目录")
@@ -168,6 +171,7 @@ func cmdCheck(args []string) error {
 		SpecPath:              *spec,
 		NotaryMode:            *notaryMode,
 		AllowTestUpdate:       *allowTestUpdate,
+		AllowRulesUpdate:      *allowRulesUpdate,
 		TestCmd:               *testCmd,
 		BuilderOverride:       *builder,
 		Reviewer:              *reviewer,
@@ -195,6 +199,7 @@ func cmdVerify(args []string) error {
 	expectDiff := fs.String("expect-diff", "", "期望绑定的 diff_sha256")
 	expectSpec := fs.String("expect-spec", "", "期望绑定的 spec_sha256")
 	requireCI := fs.Bool("require-ci", false, "要求必须为独立隔离流水线公证 (ISOLATED_CI_NOTARY)")
+	allowBlocked := fs.Bool("allow-blocked", false, "允许在验货单结论为 BLOCK 时仍以 0 退出（默认仅 PASS 返回 0）")
 
 	valueFlags := map[string]bool{
 		"-pub": true, "--pub": true,
@@ -227,8 +232,8 @@ func cmdVerify(args []string) error {
 	if err != nil {
 		return err
 	}
-	var rec Receipt
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	rec, err := UnmarshalStrictReceipt(raw)
+	if err != nil {
 		return err
 	}
 	pinnedPub := ""
@@ -239,8 +244,9 @@ func cmdVerify(args []string) error {
 		}
 		pinnedPub = strings.TrimSpace(string(pb))
 	}
-	if err := VerifyReceiptWithOptions(&rec, VerifyOptions{
+	if err := VerifyReceiptWithOptions(rec, VerifyOptions{
 		PinnedPublicKeyHex:    pinnedPub,
+		RequirePinnedPub:      *pubPath != "",
 		ExpectedProjectName:   *expectProject,
 		ExpectedHeadCommitSHA: *expectHead,
 		ExpectedDiffSHA256:    *expectDiff,
@@ -251,6 +257,9 @@ func cmdVerify(args []string) error {
 	}
 	fmt.Printf("验签通过: 项目=%s 结论=%s 等级=%s 提交=%s 摘要=%s\n",
 		rec.ProjectName, rec.Verdict, rec.TrustTier, shortHex(rec.HeadCommitSHA, 12), shortHex(rec.PayloadSHA256, 16))
+	if rec.Verdict != "PASS" && !*allowBlocked {
+		return fmt.Errorf("验签真实有效但核验结论为 %s（拒绝默认放行；如需仅核验签名真实性请显式传入 --allow-blocked）", rec.Verdict)
+	}
 	return nil
 }
 
@@ -259,6 +268,7 @@ type CheckOptions struct {
 	SpecPath              string
 	NotaryMode            string
 	AllowTestUpdate       bool
+	AllowRulesUpdate      bool
 	TestCmd               string
 	BuilderOverride       string
 	Reviewer              string
@@ -301,14 +311,6 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 		return nil, err
 	}
 
-	rules, err := loadRules(opt.RepoDir, opt.SpecPath)
-	if err != nil {
-		return nil, err
-	}
-	if opt.BuilderOverride != "" {
-		rules.BuilderFamily = opt.BuilderOverride
-	}
-
 	diffText, changedFiles, fromHEAD, headMsg, err := collectGitDiff(opt.RepoDir)
 	if err != nil {
 		return nil, err
@@ -316,7 +318,23 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 	diffSum := sha256.Sum256([]byte(diffText))
 	headSHA := resolveHeadCommitSHA(opt.RepoDir)
 
+	rules, err := loadRulesForCheck(opt.RepoDir, opt.SpecPath, fromHEAD)
+	if err != nil {
+		return nil, err
+	}
+	if opt.BuilderOverride != "" {
+		rules.BuilderFamily = opt.BuilderOverride
+	}
+
 	items, _ := runHardLocks(opt.RepoDir, diffText, changedFiles, rules, opt, fromHEAD, headMsg)
+
+	hardLockBlocked := false
+	for _, it := range items {
+		if it.Status == "BLOCK" {
+			hardLockBlocked = true
+			break
+		}
+	}
 
 	testExit := 0
 	testOutSHA := ""
@@ -333,7 +351,19 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 		items = append(items, CheckItem{Code: "REAL_TEST", Title: "干净子进程测试复跑", Status: "SKIPPED", Summary: "本次未配置强制测试命令"})
 	}
 
-	revFamily, revItem := runCrossReview(opt, rules, diffText, changedFiles, testExit)
+	var revFamily string
+	var revItem CheckItem
+	if hardLockBlocked {
+		revFamily = "none"
+		revItem = CheckItem{
+			Code:    "CROSS_REVIEW",
+			Title:   "跨家 AI 交叉验货",
+			Status:  "SKIPPED",
+			Summary: "前置硬门禁已拦截（含考卷/规则/密钥/越界风险），已中止外发至外部评审模型以防泄密",
+		}
+	} else {
+		revFamily, revItem = runCrossReview(opt, rules, diffText, changedFiles, fromHEAD, testExit)
+	}
 	items = append(items, revItem)
 
 	verdict := "PASS"
@@ -371,18 +401,79 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 	if err := SignReceipt(rec, priv); err != nil {
 		return nil, err
 	}
+	if st, serr := os.Lstat(opt.OutDir); serr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("输出目录不得为符号链接，已按安全红线拒绝写入")
+	}
 	if err := os.MkdirAll(opt.OutDir, 0o755); err != nil {
 		return nil, err
 	}
 	jb, _ := json.MarshalIndent(rec, "", "  ")
-	if err := os.WriteFile(filepath.Join(opt.OutDir, "receipt.json"), append(jb, '\n'), 0o644); err != nil {
+	if err := writeFileSafeNoSymlink(filepath.Join(opt.OutDir, "receipt.json"), append(jb, '\n'), 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(opt.OutDir, "pr-comment.md"), []byte(RenderPRCommentMD(rec)), 0o644); err != nil {
+	if err := writeFileSafeNoSymlink(filepath.Join(opt.OutDir, "pr-comment.md"), []byte(RenderPRCommentMD(rec)), 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(opt.OutDir, "receipt.html"), []byte(RenderReceiptHTML(rec)), 0o644); err != nil {
+	if err := writeFileSafeNoSymlink(filepath.Join(opt.OutDir, "receipt.html"), []byte(RenderReceiptHTML(rec)), 0o644); err != nil {
 		return nil, err
 	}
 	return rec, nil
+}
+
+func writeFileSafeNoSymlink(path string, data []byte, perm os.FileMode) error {
+	parent := filepath.Dir(path)
+	if st, err := os.Lstat(parent); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("拒绝写入符号链接目录: %s", parent)
+	}
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("拒绝覆盖符号链接目标文件: %s", path)
+	}
+	tmp, err := os.CreateTemp(parent, ".redcrag-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("拒绝覆盖符号链接目标文件: %s", path)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func resolvePreCommitHookPath(repoDir string) string {
+	out, err := runGit(repoDir, "rev-parse", "--git-path", "hooks/pre-commit")
+	if err == nil {
+		p := strings.TrimSpace(out)
+		if p != "" {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(repoDir, filepath.FromSlash(p))
+			}
+			return filepath.Clean(p)
+		}
+	}
+	hooksDir := filepath.Join(repoDir, ".git", "hooks")
+	if st, serr := os.Stat(hooksDir); serr == nil && st.IsDir() {
+		return filepath.Join(hooksDir, "pre-commit")
+	}
+	return ""
 }
