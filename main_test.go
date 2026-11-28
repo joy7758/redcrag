@@ -461,11 +461,21 @@ function runInDom(jsSource, rawJson, disableSubtle) {
   assert.strictEqual(r2.valid, true, 'Pure JS BigInt Ed25519 verify failed: ' + JSON.stringify(r2));
   assert.strictEqual(r2.engine, 'Pure JS BigInt RFC 8032 Ed25519');
 
-  // 3. Full DOM simulation (file:// without crypto.subtle) on genuine receipt
+  // 3. Full DOM simulation (file:// without crypto.subtle) on genuine receipt (unpinned)
   const domOk = await runInDom(jsSource, validJson, true);
-  assert.strictEqual(domOk['rc-verify-text'].textContent, '✓ 浏览器离线密码学验签通过');
+  assert.strictEqual(domOk['rc-verify-text'].textContent, '✓ 单据内部签名完整（未核对团队公钥，请粘贴团队 CI 公钥钉扎防伪）');
   assert(domOk['rc-trust-banner'].textContent.includes('本地自查单 · 未经独立后台公证'));
   assert(domOk['rc-items-body'].children.length >= 4, 'Expected dynamic table rows');
+
+  // 3b. Pubkey pinning verification (matching vs mismatched pubkey)
+  const parsedValid = JSON.parse(validJson);
+  const rPinOk = await verifyReceiptEnvelope(validJson, { forcePureJS: true, pinnedPublicKeyHex: parsedValid.public_key_hex });
+  assert.strictEqual(rPinOk.valid, true);
+  assert.strictEqual(rPinOk.pinned, true);
+  const wrongPub = (parsedValid.public_key_hex[0] === 'a' ? 'b' : 'a') + parsedValid.public_key_hex.slice(1);
+  const rPinBad = await verifyReceiptEnvelope(validJson, { forcePureJS: true, pinnedPublicKeyHex: wrongPub });
+  assert.strictEqual(rPinBad.valid, false);
+  assert.strictEqual(rPinBad.pinMismatch, true);
 
   // 4. Tamper exactly 1 byte in JSON payload and run full DOM verification
   const idx = validJson.indexOf('"LOCAL_SELF_CHECK"');

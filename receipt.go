@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	RedCragVersion       = "1.0.0"
+	RedCragVersion       = "1.0.1"
 	ReceiptSchemaVersion = "redcrag-receipt/1.0"
 	RulesSchemaVersion   = "redcrag-rules/1.0"
 	TrustTierLocal       = "LOCAL_SELF_CHECK"
@@ -594,10 +594,51 @@ func RenderReceiptHTML(r *Receipt) string {
     color: var(--ok-fg);
     border-color: rgba(20, 108, 67, 0.28);
   }
+  .verify-banner.unpinned {
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border-color: rgba(146, 64, 14, 0.30);
+  }
   .verify-banner.fail {
     background: var(--err-bg);
     color: var(--err-fg);
     border-color: rgba(185, 28, 28, 0.35);
+  }
+  .pin-box {
+    margin-top: 10px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #FAF9F8;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pin-input {
+    flex: 1 1 280px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(0, 0, 0, 0.16);
+    background: #FFFFFF;
+    color: var(--ink);
+    font-size: 12px;
+  }
+  .pin-btn {
+    padding: 6px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--rc-deep);
+    background: var(--rc-deep);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pin-status {
+    font-weight: 600;
+    font-size: 12px;
   }
   .verify-engine {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -702,6 +743,13 @@ func RenderReceiptHTML(r *Receipt) string {
   <noscript>
     <div class="verify-banner fail">✗ 警告：当前浏览器禁用了 JavaScript，无法完成离线密码学验签，请启用脚本或运行 rc verify 命令行验真。</div>
   </noscript>
+
+  <div id="rc-pin-box" class="pin-box">
+    <label for="rc-pin-input">团队公钥指纹钉扎核对（防自签伪造）：</label>
+    <input id="rc-pin-input" class="pin-input mono" type="text" placeholder="粘贴 64 位团队 CI 公钥 hex（或通过 ?pub=<hex> 自动核对）" autocomplete="off" spellcheck="false">
+    <button id="rc-pin-btn" class="pin-btn" type="button">钉扎核对</button>
+    <span id="rc-pin-status" class="pin-status"></span>
+  </div>
 
   <div id="rc-trust-banner" class="trust-banner local">正在核对信任等级...</div>
 
@@ -1130,7 +1178,14 @@ func RenderReceiptHTML(r *Receipt) string {
     if (!sigOk) {
       return { valid: false, reason: "Ed25519 非对称签名校验未通过", data: parsed, engine: engine };
     }
-    return { valid: true, data: parsed, engine: engine, recomputedSha256: recomputedHex };
+    if (opts.pinnedPublicKeyHex !== undefined && opts.pinnedPublicKeyHex !== null && String(opts.pinnedPublicKeyHex).trim() !== "") {
+      const want = String(opts.pinnedPublicKeyHex).trim().toLowerCase();
+      if (want !== parsed.public_key_hex.toLowerCase()) {
+        return { valid: false, pinMismatch: true, reason: "签发公钥与钉扎的团队可信公钥不一致（疑似自签伪造单据）", data: parsed, engine: "KeyPinning" };
+      }
+      return { valid: true, pinned: true, data: parsed, engine: engine, recomputedSha256: recomputedHex };
+    }
+    return { valid: true, pinned: false, data: parsed, engine: engine, recomputedSha256: recomputedHex };
   }
 
   function el(tag, className, text) {
@@ -1144,6 +1199,7 @@ func RenderReceiptHTML(r *Receipt) string {
     const banner = document.getElementById("rc-verify-banner");
     const bannerText = document.getElementById("rc-verify-text");
     const bannerEng = document.getElementById("rc-verify-engine");
+    const pinStatus = document.getElementById("rc-pin-status");
     const pill = document.getElementById("rc-verdict-pill");
     const trustBanner = document.getElementById("rc-trust-banner");
     const protectedBody = document.getElementById("rc-protected-body");
@@ -1155,16 +1211,24 @@ func RenderReceiptHTML(r *Receipt) string {
     if (!banner || !pill || !tbody) return;
     if (!result.valid) {
       banner.className = "verify-banner fail";
-      bannerText.textContent = "✗ 警告：验货单内容或签名已被篡改，验签失效";
+      bannerText.textContent = result.pinMismatch
+        ? "✗ 警告：签发公钥与团队可信公钥不一致，疑似自签伪造单据！"
+        : "✗ 警告：验货单内容或签名已被篡改，验签失效";
       bannerEng.textContent = result.reason ? ("原因: " + result.reason + " · " + (result.engine || "")) : "";
+      if (pinStatus) {
+        pinStatus.textContent = result.pinMismatch ? "✗ 公钥不匹配" : "";
+        pinStatus.className = "pin-status st-block";
+      }
       pill.className = "verdict-pill block";
-      pill.textContent = "签名失效 · 不可信";
+      pill.textContent = result.pinMismatch ? "公钥不匹配 · 不可信" : "签名失效 · 不可信";
       trustBanner.className = "trust-banner local";
-      trustBanner.textContent = "✗ 密码学验签失败，以下内容已停止采信";
+      trustBanner.textContent = result.pinMismatch
+        ? "✗ 签发公钥与所提供的团队公钥不一致，以下内容已停止采信"
+        : "✗ 密码学验签失败，以下内容已停止采信";
       protectedBody.classList.add("muted-hidden");
       tbody.textContent = "";
       const tr = el("tr");
-      const td = el("td", "st-block", "验签失败，已阻止渲染未受信任的明细表。请核对原始 receipt.json 或重新由独立流水线签发。");
+      const td = el("td", "st-block", "验签或公钥钉扎未通过，已阻止渲染未受信任的明细表。请核对原始 receipt.json 或重新由独立流水线签发。");
       td.colSpan = 3;
       tr.appendChild(td);
       tbody.appendChild(tr);
@@ -1172,8 +1236,24 @@ func RenderReceiptHTML(r *Receipt) string {
     }
 
     const r = result.data;
-    banner.className = "verify-banner ok";
-    bannerText.textContent = "✓ 浏览器离线密码学验签通过";
+    if (protectedBody && protectedBody.classList && typeof protectedBody.classList.remove === "function") {
+      protectedBody.classList.remove("muted-hidden");
+    }
+    if (result.pinned) {
+      banner.className = "verify-banner ok";
+      bannerText.textContent = "🛡️ 浏览器离线验签通过 · 已完成团队可信公钥钉扎核对";
+      if (pinStatus) {
+        pinStatus.textContent = "✓ 团队公钥匹配";
+        pinStatus.className = "pin-status st-pass";
+      }
+    } else {
+      banner.className = "verify-banner unpinned";
+      bannerText.textContent = "✓ 单据内部签名完整（未核对团队公钥，请粘贴团队 CI 公钥钉扎防伪）";
+      if (pinStatus) {
+        pinStatus.textContent = "⚠️ 尚未钉扎团队公钥";
+        pinStatus.className = "pin-status st-warn";
+      }
+    }
     bannerEng.textContent = "验签引擎: " + result.engine;
 
     if (r.verdict === "PASS") {
@@ -1241,15 +1321,41 @@ func RenderReceiptHTML(r *Receipt) string {
     module.exports = { verifyReceiptEnvelope: verifyReceiptEnvelope, canonicalPayloadJSON: canonicalPayloadJSON };
   }
   if (typeof document !== "undefined") {
-    const run = async function () {
+    const runWithPin = async function (pinnedHex) {
       const dataEl = document.getElementById("redcrag-receipt-data");
       if (!dataEl) return;
       try {
-        const res = await verifyReceiptEnvelope(dataEl.textContent);
+        const res = await verifyReceiptEnvelope(dataEl.textContent, { pinnedPublicKeyHex: pinnedHex });
         renderVerifiedUI(res);
       } catch (err) {
         renderVerifiedUI({ valid: false, reason: err && err.message ? err.message : "JSON 解析失败", engine: "Parser" });
       }
+    };
+    const run = async function () {
+      let queryPub = "";
+      try {
+        if (typeof location !== "undefined" && location && location.search && typeof URLSearchParams !== "undefined") {
+          queryPub = (new URLSearchParams(location.search).get("pub") || "").trim();
+        }
+      } catch (_e) {}
+      const pinInput = document.getElementById("rc-pin-input");
+      const pinBtn = document.getElementById("rc-pin-btn");
+      if (pinInput && queryPub) {
+        pinInput.value = queryPub;
+      }
+      if (pinBtn && typeof pinBtn.addEventListener === "function") {
+        pinBtn.addEventListener("click", function () {
+          runWithPin(pinInput ? pinInput.value : "");
+        });
+      }
+      if (pinInput && typeof pinInput.addEventListener === "function") {
+        pinInput.addEventListener("keydown", function (ev) {
+          if (ev && ev.key === "Enter") {
+            runWithPin(pinInput.value);
+          }
+        });
+      }
+      await runWithPin(queryPub);
     };
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", run);

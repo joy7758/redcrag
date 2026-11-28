@@ -200,6 +200,7 @@ func cmdVerify(args []string) error {
 	expectSpec := fs.String("expect-spec", "", "期望绑定的 spec_sha256")
 	requireCI := fs.Bool("require-ci", false, "要求必须为独立隔离流水线公证 (ISOLATED_CI_NOTARY)")
 	allowBlocked := fs.Bool("allow-blocked", false, "允许在验货单结论为 BLOCK 时仍以 0 退出（默认仅 PASS 返回 0）")
+	allowSelfSigned := fs.Bool("allow-self-signed", false, "显式允许未钉扎团队公钥的自签验真（仅限开发者本机自检，正式验收请务必传入 --pub）")
 
 	valueFlags := map[string]bool{
 		"-pub": true, "--pub": true,
@@ -239,6 +240,9 @@ func cmdVerify(args []string) error {
 	})
 	if len(positional) != 1 {
 		return errors.New("请指定唯一的待核验 receipt.json 路径")
+	}
+	if !pubFlagProvided && !*allowSelfSigned {
+		return errors.New("安全拦截：默认必须通过 --pub <团队公钥.pub> 钉扎可信公钥，防止自签自验伪造单据（仅开发者本机自检可显式传入 --allow-self-signed）")
 	}
 	raw, err := os.ReadFile(positional[0])
 	if err != nil {

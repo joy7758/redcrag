@@ -17,7 +17,7 @@ if (-not $goCmd) {
     exit 1
 }
 
-$version = if ([string]::IsNullOrWhiteSpace($env:REDCRAG_VERSION)) { "v1.0.0" } else { $env:REDCRAG_VERSION.Trim() }
+$version = if ([string]::IsNullOrWhiteSpace($env:REDCRAG_VERSION)) { "v1.0.1" } else { $env:REDCRAG_VERSION.Trim() }
 
 $gobin = (& go env GOBIN).Trim()
 if ($LASTEXITCODE -ne 0) { throw "go env GOBIN 执行失败" }

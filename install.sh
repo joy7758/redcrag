@@ -8,7 +8,7 @@ if ! command -v go >/dev/null 2>&1; then
   exit 1
 fi
 
-REDCRAG_VERSION="${REDCRAG_VERSION:-v1.0.0}"
+REDCRAG_VERSION="${REDCRAG_VERSION:-v1.0.1}"
 
 BIN_DIR="$(go env GOBIN)"
 if [ -z "$BIN_DIR" ]; then
@@ -55,7 +55,12 @@ else
   "$BIN_DIR/redcrag" version >/dev/null
 fi
 
-ln -sf "$BIN_DIR/redcrag" "$BIN_DIR/rc"
+if [ -d "$BIN_DIR/rc" ] && [ ! -L "$BIN_DIR/rc" ]; then
+  echo "错误: 目标路径 $BIN_DIR/rc 是一个已存在的目录，拒绝覆盖，请先手动移除后重试。" >&2
+  exit 1
+fi
+rm -f "$BIN_DIR/rc"
+ln -s "$BIN_DIR/redcrag" "$BIN_DIR/rc"
 chmod 755 "$BIN_DIR/redcrag" "$BIN_DIR/rc"
 "$BIN_DIR/rc" version >/dev/null
 

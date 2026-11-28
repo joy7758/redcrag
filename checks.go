@@ -440,16 +440,12 @@ func scanFileStreaming(fullPath, displayPath string) string {
 func scanReaderStreaming(r io.Reader, displayPath string) string {
 	buf := make([]byte, streamChunkSize)
 	var tail []byte
-	isBinary := false
 	chunkIdx := 0
 
 	for {
 		n, rerr := r.Read(buf)
 		if n > 0 {
 			chunkIdx++
-			if bytes.IndexByte(buf[:n], 0) >= 0 {
-				isBinary = true
-			}
 			window := make([]byte, len(tail)+n)
 			copy(window, tail)
 			copy(window[len(tail):], buf[:n])
@@ -457,10 +453,8 @@ func scanReaderStreaming(r io.Reader, displayPath string) string {
 			if secretCat := detectSecretInText(string(window)); secretCat != "" {
 				return fmt.Sprintf("文件 %s 第 %d 块流式扫描检出%s（已脱敏拦截，绝不回显明文）", displayPath, chunkIdx, secretCat)
 			}
-			if !isBinary {
-				if stealthPt := detectInvisibleUnicode(string(window)); stealthPt != "" {
-					return fmt.Sprintf("文件 %s 第 %d 块流式扫描检出隐写零宽或双向控制字符 (%s)", displayPath, chunkIdx, stealthPt)
-				}
+			if stealthPt := detectInvisibleUnicode(string(window)); stealthPt != "" {
+				return fmt.Sprintf("文件 %s 第 %d 块流式扫描检出隐写零宽或双向控制字符 (%s)", displayPath, chunkIdx, stealthPt)
 			}
 			if len(window) > streamOverlapSize {
 				tail = append([]byte(nil), window[len(window)-streamOverlapSize:]...)
@@ -684,7 +678,7 @@ func modelMatches(expected, actual string) bool {
 	// while rejecting downgrades like -mini / -lite / -haiku / -nano when not requested.
 	if strings.HasPrefix(a, e+"-") {
 		suffix := strings.TrimPrefix(a, e+"-")
-		for _, bad := range []string{"mini", "lite", "nano", "haiku", "flash"} {
+		for _, bad := range []string{"mini", "lite", "nano", "haiku", "flash", "preview", "instruct", "fast", "small"} {
 			if strings.Contains(suffix, bad) && !strings.Contains(e, bad) {
 				return false
 			}
@@ -999,8 +993,8 @@ func loadRulesForCheck(repoDir, explicitSpec string, fromHEAD bool) (RulesConfig
 		return extractAutoRules(repoDir, "claude", explicitSpec, nil)
 	}
 	var r RulesConfig
-	if json.Unmarshal(b, &r) != nil {
-		return extractAutoRules(repoDir, "claude", explicitSpec, nil)
+	if uerr := json.Unmarshal(b, &r); uerr != nil {
+		return RulesConfig{}, fmt.Errorf("规则文件 .redcrag-rules.json 格式损坏，已按 Fail-Closed 拒绝回退空红线（请修复 JSON 或重新运行 rc init）: %w", uerr)
 	}
 	specFiles, specSHA, specContents, serr := resolveSpecDigestForCheck(repoDir, explicitSpec, fromHEAD)
 	if serr != nil {

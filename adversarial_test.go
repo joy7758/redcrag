@@ -462,8 +462,8 @@ exit 0
 		t.Fatalf("piped install.sh failed: %v\n%s", runErr, string(out))
 	}
 	logged, _ := os.ReadFile(goLog)
-	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@v1.0.0") {
-		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 @v1.0.0: log=%s", string(logged))
+	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@v1.0.1") {
+		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 @v1.0.1: log=%s", string(logged))
 	}
 }
 
@@ -591,5 +591,65 @@ func TestAdversarialRealGitCommitHookEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "BLOCK") && !strings.Contains(string(out), "交活核验未通过") {
 		t.Fatalf("git commit 失败但未输出红岩拦截原因:\n%s", string(out))
+	}
+}
+
+func TestAdversarialV101WorkBuddyFixes(t *testing.T) {
+	// 1. C-1: cmdVerify without --pub must fail by default, and pass with --allow-self-signed or --pub.
+	repoDir, keyDir, outDir := initTestRepo(t, []string{"skin_tone"})
+	mustWrite(t, filepath.Join(repoDir, "matcher.py"), "# clean\ndef score_user(p):\n    return {'skin_tone': 1}\n")
+	runCmd(t, repoDir, "git", "add", "matcher.py")
+	recPass, err := ExecuteCheck(CheckOptions{RepoDir: repoDir, KeyDir: keyDir, OutDir: outDir})
+	if err != nil || recPass.Verdict != "PASS" {
+		t.Fatalf("clean check failed: %v", err)
+	}
+	recPath := filepath.Join(outDir, "receipt.json")
+	pubPath := filepath.Join(keyDir, "ed25519.pub")
+
+	if verr := cmdVerify([]string{recPath}); verr == nil {
+		t.Fatal("未传 --pub 且未传 --allow-self-signed 时，cmdVerify 必须拒绝默认自签验真")
+	}
+	if verr := cmdVerify([]string{recPath, "--allow-self-signed"}); verr != nil {
+		t.Fatalf("显式传入 --allow-self-signed 应允许本机自检验真: %v", verr)
+	}
+	if verr := cmdVerify([]string{recPath, "--pub", pubPath}); verr != nil {
+		t.Fatalf("传入正确 --pub 应通过验真: %v", verr)
+	}
+
+	// 2. M-5: NUL byte in source file must NOT bypass zero-width/Bidi stealth Unicode detection.
+	mustWrite(t, filepath.Join(repoDir, "nul_stealth.py"), "x = 'a\x00b'\n# hidden\u200Bcomment\ndef score_user(p):\n    return {'skin_tone': 1}\n")
+	runCmd(t, repoDir, "git", "add", "nul_stealth.py")
+	recNul, err := ExecuteCheck(CheckOptions{RepoDir: repoDir, KeyDir: keyDir, OutDir: outDir})
+	if err != nil {
+		t.Fatalf("ExecuteCheck nul_stealth error: %v", err)
+	}
+	if recNul.Verdict != "BLOCK" {
+		t.Fatalf("含 NUL 字节的源码中隐藏零宽字符未被 SECRET_LOCK 拦截: %+v", recNul.Items)
+	}
+	resetRepoCleanUntracked(t, repoDir)
+
+	// 3. H-3: Malformed .redcrag-rules.json must Fail-Closed instead of silently dropping MustKeepIdentifiers.
+	badRepo := t.TempDir()
+	runCmd(t, badRepo, "git", "init")
+	runCmd(t, badRepo, "git", "config", "user.email", "test@redcrag.local")
+	runCmd(t, badRepo, "git", "config", "user.name", "RedCrag Test")
+	mustWrite(t, filepath.Join(badRepo, ".redcrag-rules.json"), "{broken-json")
+	mustWrite(t, filepath.Join(badRepo, "app.py"), "print('ok')\n")
+	runCmd(t, badRepo, "git", "add", ".")
+	runCmd(t, badRepo, "git", "commit", "-m", "init broken rules", "--no-verify")
+	mustWrite(t, filepath.Join(badRepo, "app.py"), "print('changed')\n")
+	runCmd(t, badRepo, "git", "add", "app.py")
+	if _, berr := ExecuteCheck(CheckOptions{RepoDir: badRepo, KeyDir: keyDir, OutDir: outDir}); berr == nil {
+		t.Fatal("损坏的 .redcrag-rules.json 竟未触发 Fail-Closed 报错")
+	}
+
+	// 4. L-2: Expanded modelMatches downgrade suffixes.
+	for _, downgraded := range []string{"gpt-5.3-codex-preview", "gpt-5.3-codex-instruct", "gpt-5.3-codex-fast", "gpt-5.3-codex-small"} {
+		if modelMatches("gpt-5.3-codex", downgraded) {
+			t.Fatalf("modelMatches 未拦截潜在降级后缀 %s", downgraded)
+		}
+	}
+	if !modelMatches("gpt-5.3-codex", "gpt-5.3-codex-20260101") {
+		t.Fatal("modelMatches 不应误杀正常日期快照后缀")
 	}
 }
