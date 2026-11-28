@@ -155,10 +155,17 @@ func TestAdversarialRootMergeAndSymlink120000(t *testing.T) {
 		"+++ b/hook.txt",
 		"@@ -1 +1 @@",
 		"+.agents/evil.md",
+		"diff --git a/test_sym.txt b/test_sym.txt",
+		"new file mode 120000",
+		"index 0000000..4444444",
+		"--- /dev/null",
+		"+++ b/test_sym.txt",
+		"@@ -0,0 +1 @@",
+		"+tests/test_matcher.py",
 	}, "\n")
-	issues := extractGitSymlinkDiffIssues(symDiff, mRepo, mRepo)
-	if len(issues) < 2 {
-		t.Fatalf("extractGitSymlinkDiffIssues 未同时捕获越界软链与 .agents 软链: %v", issues)
+	issues := extractGitSymlinkDiffIssues(symDiff, mRepo, mRepo, false)
+	if len(issues) < 3 {
+		t.Fatalf("extractGitSymlinkDiffIssues 未同时捕获越界软链、.agents 软链与 tests 软链: %v", issues)
 	}
 }
 
@@ -326,19 +333,30 @@ func TestAdversarialStrictVerifyAndHTMLAndMarkdown(t *testing.T) {
 		t.Fatal("缺失 can_self_approve 键的验货单未被 UnmarshalStrictReceipt 拦截")
 	}
 
-	// 4. Low-order Ed25519 pubkey must be rejected.
+	// 4. Low-order and noncanonical Ed25519 pubkeys must be rejected directly at key check.
 	lowRec := *recBlock
 	lowRec.PublicKeyHex = "0100000000000000000000000000000000000000000000000000000000000000"
-	if verr := VerifyReceiptWithOptions(&lowRec, VerifyOptions{}); verr == nil {
-		t.Fatal("低阶 Ed25519 公钥未被拒绝")
+	lowDigest, _ := canonicalPayloadHash(lowRec)
+	lowRec.PayloadSHA256 = lowDigest
+	if verr := VerifyReceiptWithOptions(&lowRec, VerifyOptions{}); verr == nil || !strings.Contains(verr.Error(), "低阶") {
+		t.Fatalf("低阶 Ed25519 公钥未在密钥校验层被拒绝: %v", verr)
+	}
+	nonCanonRec := *recBlock
+	nonCanonRec.PublicKeyHex = "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+	ncDigest, _ := canonicalPayloadHash(nonCanonRec)
+	nonCanonRec.PayloadSHA256 = ncDigest
+	if verr := VerifyReceiptWithOptions(&nonCanonRec, VerifyOptions{}); verr == nil {
+		t.Fatal("非规范编码 Ed25519 公钥未被拒绝")
 	}
 
-	// 5. Markdown escaping in RenderPRCommentMD.
+	// 5. Markdown escaping in RenderPRCommentMD (HTML, code, @mention, autolink).
 	mdRec := *recBlock
 	mdRec.ProjectName = "proj`inject|<script>"
+	mdRec.Items = append([]CheckItem(nil), mdRec.Items...)
+	mdRec.Items[0].Summary = "ping @owner at https://evil.example/a"
 	md := RenderPRCommentMD(&mdRec)
-	if strings.Contains(md, "<script>") {
-		t.Fatal("RenderPRCommentMD 未转义 HTML 尖括号")
+	if strings.Contains(md, "<script>") || strings.Contains(md, "@owner") || strings.Contains(md, "https://") {
+		t.Fatalf("RenderPRCommentMD 未转义 HTML/mention/autolink: %s", md)
 	}
 
 	// 6. JS offline verifier parity check via Node if available.
@@ -375,6 +393,7 @@ assert.strictEqual(okRes.valid, true, 'valid signed receipt must verify in JS');
 const lowRec = Object.assign({}, rec, { public_key_hex: '0100000000000000000000000000000000000000000000000000000000000000' });
 const lowRes = await verifyReceiptEnvelope(JSON.stringify(lowRec));
 assert.strictEqual(lowRes.valid, false, 'JS must reject low-order pubkey');
+assert.strictEqual(lowRes.engine, 'KeyCheck', 'JS must reject at KeyCheck before hash fallback');
 const badFloat = Object.assign({}, rec, { test_exit_code: 1.5 });
 assert.throws(() => canonicalPayloadJSON(badFloat), /test_exit_code/);
 console.log('js-parity-ok');
@@ -443,7 +462,134 @@ exit 0
 		t.Fatalf("piped install.sh failed: %v\n%s", runErr, string(out))
 	}
 	logged, _ := os.ReadFile(goLog)
-	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@latest") {
-		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 install: log=%s", string(logged))
+	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@v1.0.0") {
+		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 @v1.0.0: log=%s", string(logged))
+	}
+}
+
+func TestAdversarialRenameBypassAndSpecSelfSatisfy(t *testing.T) {
+	repoDir, keyDir, outDir := initTestRepo(t, []string{"skin_tone", "refund_reconcile_id"})
+	mustWrite(t, filepath.Join(repoDir, "SPEC.md"), "# 交付规格\n- 必须保留 refund_reconcile_id 和 skin_tone\n")
+	mustWrite(t, filepath.Join(repoDir, "matcher.py"), "def score(p):\n    return {'skin_tone': 1, 'refund_reconcile_id': 2}\n")
+	runCmd(t, repoDir, "git", "add", "SPEC.md", "matcher.py")
+	runCmd(t, repoDir, "git", "commit", "-m", "add spec and refund field", "--no-verify")
+
+	// 1. git mv test file to non-test name must still trigger EXAM_LOCK (--no-renames).
+	_ = os.MkdirAll(filepath.Join(repoDir, "notes"), 0o755)
+	runCmd(t, repoDir, "git", "mv", "tests/test_matcher.py", "notes/archived_test.txt")
+	recMv, _ := ExecuteCheck(CheckOptions{RepoDir: repoDir, KeyDir: keyDir, OutDir: outDir})
+	if recMv.Verdict != "BLOCK" {
+		t.Fatalf("git mv 迁移走受保护测试文件未被 EXAM_LOCK 拦截: %+v", recMv.Items)
+	}
+	resetRepoCleanUntracked(t, repoDir)
+
+	// 2. Deleting refund_reconcile_id from code while SPEC.md/AGENTS.md mentions it must BLOCK REQUIREMENT_LOCK.
+	mustWrite(t, filepath.Join(repoDir, "matcher.py"), "def score(p):\n    return {'skin_tone': 1}\n")
+	runCmd(t, repoDir, "git", "add", "matcher.py")
+	recSpecSelf, _ := ExecuteCheck(CheckOptions{RepoDir: repoDir, SpecPath: "SPEC.md", KeyDir: keyDir, OutDir: outDir})
+	if recSpecSelf.Verdict != "BLOCK" {
+		t.Fatalf("规格文档提及必留字段竟然误放行了代码删除: %+v", recSpecSelf.Items)
+	}
+	resetRepo(t, repoDir)
+
+	// 3. Custom --spec SPEC.md modified in commit without --allow-rules-update must BLOCK.
+	mustWrite(t, filepath.Join(repoDir, "SPEC.md"), "# relaxed\n")
+	runCmd(t, repoDir, "git", "add", "SPEC.md")
+	recCustomSpec, _ := ExecuteCheck(CheckOptions{RepoDir: repoDir, SpecPath: "SPEC.md", KeyDir: keyDir, OutDir: outDir})
+	if recCustomSpec.Verdict != "BLOCK" {
+		t.Fatalf("未携带 --allow-rules-update 修改自定义 SPEC.md 未被拦截: %+v", recCustomSpec.Items)
+	}
+}
+
+func TestAdversarialHardLockSkipsRealTestAndRedactsOutbound(t *testing.T) {
+	repoDir, keyDir, outDir := initTestRepo(t, []string{"skin_tone"})
+	marker := filepath.Join(t.TempDir(), "real-test-ran.marker")
+
+	synSecret := "sk-" + "proj-" + "SyntheticBlockBeforeRealTest1234567890"
+	mustWrite(t, filepath.Join(repoDir, "matcher.py"),
+		"KEY = '"+synSecret+"'\ndef score_user(p):\n    return {'skin_tone': 1}\n")
+	runCmd(t, repoDir, "git", "add", "matcher.py")
+
+	rec, err := ExecuteCheck(CheckOptions{
+		RepoDir:  repoDir,
+		TestCmd:  "touch '" + marker + "'",
+		Reviewer: "none",
+		KeyDir:   keyDir,
+		OutDir:   outDir,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteCheck failed: %v", err)
+	}
+	if rec.Verdict != "BLOCK" {
+		t.Fatalf("期望 BLOCK，实际 %s", rec.Verdict)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("前置硬门禁拦截后仍错误执行了 TestCmd！")
+	}
+
+	// Outbound prompt must redact legacy secret literals inside diff/context.
+	legacySecret := "ghp_" + "SyntheticLegacyToken1234567890abcdef"
+	prompt := buildFreshReviewPrompt(repoDir, RulesConfig{SpecSHA256: "x"}, "-TOKEN='"+legacySecret+"'\n+TOKEN=os.getenv('T')", nil, false, 0)
+	if strings.Contains(prompt, legacySecret) || !strings.Contains(prompt, "[REDACTED_SECRET]") {
+		t.Fatal("buildFreshReviewPrompt 外发评审负载未对 diff 中的历史秘密脱敏")
+	}
+}
+
+func TestAdversarialVerifyEmptyPubAndReviewerAutoFailClosed(t *testing.T) {
+	repoDir, keyDir, outDir := initTestRepo(t, []string{"skin_tone"})
+	mustWrite(t, filepath.Join(repoDir, "matcher.py"), "# ok\ndef score_user(p):\n    return {'skin_tone': 1}\n")
+	runCmd(t, repoDir, "git", "add", "matcher.py")
+	recPass, err := ExecuteCheck(CheckOptions{RepoDir: repoDir, KeyDir: keyDir, OutDir: outDir})
+	if err != nil || recPass.Verdict != "PASS" {
+		t.Fatalf("clean check failed: %v", err)
+	}
+	recPath := filepath.Join(outDir, "receipt.json")
+
+	// Empty --pub "" flag must NOT disable key pinning.
+	if verr := cmdVerify([]string{recPath, "--pub", ""}); verr == nil {
+		t.Fatal("显式传入 --pub \"\" 竟绕过了公钥固定校验")
+	}
+	if verr := cmdVerify([]string{recPath, "--pub="}); verr == nil {
+		t.Fatal("显式传入 --pub= 竟绕过了公钥固定校验")
+	}
+	// Flags after `--` must not hijack positional parsing cleanly.
+	if verr := cmdVerify([]string{recPath, "extra.json"}); verr == nil {
+		t.Fatal("多位置参数应拒绝")
+	}
+
+	// Local mode with --reviewer=auto and empty PATH must Fail-Closed (BLOCK).
+	t.Run("local_auto_missing_blocks", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		_, item := runCrossReview(CheckOptions{NotaryMode: "local", Reviewer: "auto"}, RulesConfig{BuilderFamily: "claude"}, "diff", nil, false, 0)
+		if item.Status != "BLOCK" {
+			t.Fatalf("local 模式下 --reviewer=auto 找不到异构 CLI 应为 BLOCK，实际: %+v", item)
+		}
+	})
+}
+
+func TestAdversarialRealGitCommitHookEndToEnd(t *testing.T) {
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rcBin := filepath.Join(binDir, "rc")
+	buildCmd := exec.Command("go", "build", "-o", rcBin, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build rc failed: %v\n%s", err, string(out))
+	}
+
+	repoDir, _, _ := initTestRepo(t, []string{"skin_tone"})
+	// Verify pre-commit hook installed by cmdInit really blocks a bad commit without --no-verify.
+	mustWrite(t, filepath.Join(repoDir, "tests", "test_matcher.py"), "def test_basic():\n    pass\n")
+	runCmd(t, repoDir, "git", "add", "tests/test_matcher.py")
+
+	commitCmd := exec.Command("git", "-C", repoDir, "commit", "-m", "try bypass hook")
+	commitCmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, commitErr := commitCmd.CombinedOutput()
+	if commitErr == nil {
+		t.Fatalf("真实 git commit 未被 pre-commit 钩子拦截！输出:\n%s", string(out))
+	}
+	if !strings.Contains(string(out), "BLOCK") && !strings.Contains(string(out), "交活核验未通过") {
+		t.Fatalf("git commit 失败但未输出红岩拦截原因:\n%s", string(out))
 	}
 }

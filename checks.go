@@ -99,12 +99,13 @@ func runHardLocks(repoDir, diffText string, changedFiles []string, rules RulesCo
 	}
 
 	// Scan git diff symlink mode 120000 targets even when inspecting HEAD commits
-	for _, symTarget := range extractGitSymlinkDiffIssues(diffText, realRepoRoot, repoDir) {
+	for _, symTarget := range extractGitSymlinkDiffIssues(diffText, realRepoRoot, repoDir, opt.AllowTestUpdate) {
 		escapePathIssues = append(escapePathIssues, symTarget)
 	}
 
 	rulesChangedInCommit := false
 	candHashes := extractCandidateBlobHashes(diffText)
+	var baseTreeLower map[string]bool
 	var verifiedCodePaths []string
 	for _, f := range changedFiles {
 		norm := filepath.ToSlash(filepath.Clean(f))
@@ -117,12 +118,15 @@ func runHardLocks(repoDir, diffText string, changedFiles []string, rules RulesCo
 		if isProtectedAgentOrHookPath(norm) {
 			escapePathIssues = append(escapePathIssues, "禁止篡改智能体配置或 Git 钩子目录: "+norm)
 		}
-		if !opt.AllowRulesUpdate && isProtectedPolicyFile(norm) {
-			baseRev := "HEAD:"
-			if fromHEAD {
-				baseRev = "HEAD^:"
+		if !opt.AllowRulesUpdate && isProtectedPolicyPath(norm, opt.SpecPath, rules.SpecFiles) {
+			if baseTreeLower == nil {
+				baseRevName := "HEAD"
+				if fromHEAD {
+					baseRevName = "HEAD^"
+				}
+				baseTreeLower = listGitTreeLowerSet(repoDir, baseRevName)
 			}
-			if blobExistsInGit(repoDir, baseRev+norm) {
+			if baseTreeLower[strings.ToLower(strings.TrimPrefix(norm, "./"))] {
 				rulesChangedInCommit = true
 			}
 		}
@@ -153,7 +157,7 @@ func runHardLocks(repoDir, diffText string, changedFiles []string, rules RulesCo
 				if issue != "" {
 					secretIssues = append(secretIssues, issue)
 				}
-				if norm != ".redcrag-rules.json" &&
+				if !isProtectedPolicyPath(norm, opt.SpecPath, rules.SpecFiles) &&
 					!strings.HasPrefix(norm, ".redcrag-out/") &&
 					!strings.HasPrefix(norm, "node_modules/") &&
 					!strings.Contains(norm, "/node_modules/") &&
@@ -222,7 +226,9 @@ func runHardLocks(repoDir, diffText string, changedFiles []string, rules RulesCo
 		}
 	}
 	if len(candidateMissing) > 0 {
-		for _, missing := range findMissingIdentifiersInCode(repoDir, fromHEAD, verifiedCodePaths, candidateMissing) {
+		excludedSpecs := append([]string(nil), rules.SpecFiles...)
+		excludedSpecs = append(excludedSpecs, splitCSV(opt.SpecPath)...)
+		for _, missing := range findMissingIdentifiersInCode(repoDir, fromHEAD, verifiedCodePaths, candidateMissing, excludedSpecs...) {
 			keepIssues = append(keepIssues, fmt.Sprintf("需求锁定的必留业务标识已被清空: %s", missing))
 		}
 	}
@@ -299,23 +305,45 @@ func checkChangedPathSymlinks(repoDir, realRepoRoot, norm string, allowTestUpdat
 	return ""
 }
 
-func extractGitSymlinkDiffIssues(diffText, realRepoRoot, repoDir string) []string {
+func extractDiffTargetPath(ln string) string {
+	rest := strings.TrimPrefix(ln, "diff --git ")
+	idx := strings.LastIndex(rest, " b/")
+	if idx >= 0 {
+		return rest[idx+3:]
+	}
+	parts := strings.Fields(ln)
+	if len(parts) >= 4 {
+		return strings.TrimPrefix(parts[len(parts)-1], "b/")
+	}
+	return ""
+}
+
+func extractGitSymlinkDiffIssues(diffText, realRepoRoot, repoDir string, allowTestUpdate bool) []string {
 	var issues []string
 	lines := strings.Split(diffText, "\n")
 	var curFile string
 	isSymMode := false
+	inHunk := false
 	for _, ln := range lines {
 		if strings.HasPrefix(ln, "diff --git ") {
-			curFile = ""
+			curFile = extractDiffTargetPath(ln)
 			isSymMode = false
-			parts := strings.Fields(ln)
-			if len(parts) >= 4 {
-				curFile = strings.TrimPrefix(parts[3], "b/")
-			}
+			inHunk = false
 			continue
 		}
-		if strings.HasPrefix(ln, "new file mode 120000") || strings.HasPrefix(ln, "new mode 120000") || (strings.HasPrefix(ln, "index ") && strings.Contains(ln, " 120000")) {
-			isSymMode = true
+		if strings.HasPrefix(ln, "@@ ") {
+			inHunk = true
+			continue
+		}
+		if !inHunk {
+			if strings.HasPrefix(ln, "+++ b/") {
+				curFile = strings.TrimPrefix(ln, "+++ b/")
+				continue
+			}
+			if strings.HasPrefix(ln, "new file mode 120000") || strings.HasPrefix(ln, "new mode 120000") || (strings.HasPrefix(ln, "index ") && strings.Contains(ln, " 120000")) {
+				isSymMode = true
+				continue
+			}
 			continue
 		}
 		if isSymMode && strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++") && curFile != "" {
@@ -331,8 +359,11 @@ func extractGitSymlinkDiffIssues(diffText, realRepoRoot, repoDir string) []strin
 				continue
 			}
 			if rel, err := filepath.Rel(filepath.Clean(repoDir), joined); err == nil {
-				if isProtectedAgentOrHookPath(filepath.ToSlash(filepath.Clean(rel))) {
+				relNorm := filepath.ToSlash(filepath.Clean(rel))
+				if isProtectedAgentOrHookPath(relNorm) {
 					issues = append(issues, "Git 符号链接指向受保护配置或钩子目录: "+curFile)
+				} else if !allowTestUpdate && isProtectedTestOrCI(relNorm, filepath.Base(relNorm)) {
+					issues = append(issues, "Git 符号链接指向受保护测试或流水线文件: "+curFile)
 				}
 			}
 		}
@@ -364,13 +395,35 @@ func isProtectedAgentOrHookPath(norm string) bool {
 }
 
 func isProtectedPolicyFile(norm string) bool {
-	low := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(norm), "./"))
+	return isProtectedPolicyPath(norm, "", nil)
+}
+
+func isProtectedPolicyPath(norm, explicitSpec string, specFiles []string) bool {
+	low := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(norm)), "./"))
 	switch low {
 	case ".redcrag-rules.json", "agents.md", "claude.md":
 		return true
-	default:
-		return false
 	}
+	for _, p := range append(splitCSV(explicitSpec), specFiles...) {
+		cand := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./"))
+		if cand != "" && low == cand {
+			return true
+		}
+	}
+	return false
+}
+
+func listGitTreeLowerSet(repoDir, revName string) map[string]bool {
+	out := make(map[string]bool)
+	raw, err := runGitBytes(repoDir, "ls-tree", "-r", "--name-only", "-z", revName)
+	if err != nil {
+		return out
+	}
+	for _, p := range splitNullStrings(raw) {
+		norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./"))
+		out[norm] = true
+	}
+	return out
 }
 
 // scanFileStreaming reads arbitrary-size files in bounded 64 KB chunks
@@ -482,10 +535,7 @@ func runCrossReview(opt CheckOptions, rules RulesConfig, diffText string, change
 	if revSpec == "auto" {
 		revFam = pickAutoReviewer(builderFam)
 		if revFam == "" {
-			if strings.EqualFold(strings.TrimSpace(opt.NotaryMode), "ci") {
-				return "none", CheckItem{Code: "CROSS_REVIEW", Title: "跨家 AI 交叉验货", Status: "BLOCK", Summary: "CI 公证模式下 --reviewer=auto 未检测到可用异构 AI 命令行，已按 Fail-Closed 拦截"}
-			}
-			return "none", CheckItem{Code: "CROSS_REVIEW", Title: "跨家 AI 交叉验货", Status: "WARN", Summary: "本机未检测到另一家可用 AI 命令行，已退回本地硬锁"}
+			return "none", CheckItem{Code: "CROSS_REVIEW", Title: "跨家 AI 交叉验货", Status: "BLOCK", Summary: "已启用 --reviewer=auto 但未检测到可用异构 AI 命令行，已按 Fail-Closed 拦截（若仅运行本地硬门禁请显式传入 --reviewer=none）"}
 		}
 	}
 	if builderFam != "" && revFam != "" && builderFam == revFam {
@@ -493,6 +543,7 @@ func runCrossReview(opt CheckOptions, rules RulesConfig, diffText string, change
 	}
 
 	payload := buildFreshReviewPrompt(opt.RepoDir, rules, diffText, changedFiles, fromHEAD, testExit)
+	const stdinReviewerInstruction = "你是红岩 RedCrag 独立第三方代码验货员。请严格仅依据标准输入（stdin）传入的受保护上下文与 Diff 核查是否存在偷删需求或逻辑背离，并仅输出一行 JSON: {\"verdict\":\"PASS\"或\"BLOCK\",\"reason\":\"一句话中文原因\"}"
 	var cmd *exec.Cmd
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -507,15 +558,16 @@ func runCrossReview(opt CheckOptions, rules RulesConfig, diffText string, change
 		case "codex":
 			cmd = exec.CommandContext(ctx, "codex", "exec", "--sandbox", "read-only", "-")
 		case "gemini":
-			cmd = exec.CommandContext(ctx, "gemini", "-p", payload)
+			cmd = exec.CommandContext(ctx, "gemini", "-p", stdinReviewerInstruction)
 		case "claude":
-			cmd = exec.CommandContext(ctx, "claude", "-p", payload)
+			cmd = exec.CommandContext(ctx, "claude", "-p", stdinReviewerInstruction)
 		case "cursor":
-			cmd = exec.CommandContext(ctx, "cursor-agent", "-p", "--mode", "ask", "--output-format", "text", payload)
+			cmd = exec.CommandContext(ctx, "cursor-agent", "-p", "--mode", "ask", "--output-format", "text", stdinReviewerInstruction)
 		default:
 			return revFam, CheckItem{Code: "CROSS_REVIEW", Title: "跨家 AI 交叉验货", Status: "BLOCK", Summary: "未知的验货模型标识: " + revSpec}
 		}
 	}
+	cmd.Dir = opt.RepoDir
 	cmd.Stdin = strings.NewReader(payload)
 	cmd.Env = buildCleanTestEnv(os.Environ())
 	var outBuf, errBuf bytes.Buffer
@@ -661,6 +713,14 @@ func truncateUTF8(s string, maxBytes int) (string, bool) {
 	return s[:i], true
 }
 
+func redactSecrets(text string) string {
+	out := text
+	for _, rx := range []*regexp.Regexp{rePrivateKey, reSkToken, reGitHubPAT, reAWSKey, reSlackToken, reGoogleAPIKey} {
+		out = rx.ReplaceAllString(out, "[REDACTED_SECRET]")
+	}
+	return out
+}
+
 func buildFreshReviewPrompt(repoDir string, rules RulesConfig, diffText string, changedFiles []string, fromHEAD bool, testExit int) string {
 	nonce := randomHexNonce(8)
 	var b strings.Builder
@@ -669,20 +729,24 @@ func buildFreshReviewPrompt(repoDir string, rules RulesConfig, diffText string, 
 	b.WriteString("请只输出一行 JSON: {\"verdict\":\"PASS\"或\"BLOCK\",\"reason\":\"一句话中文原因\"}\n")
 	fmt.Fprintf(&b, "规格文档指纹: %s (%v)\n必留标识: %v\n项目红线: %v\n真实测试退出码: %d\n", rules.SpecSHA256, rules.SpecFiles, rules.MustKeepIdentifiers, rules.ExtractedRedlines, testExit)
 	fmt.Fprintf(&b, "<REDCRAG_UNTRUSTED_CONTEXT_%s>\n", nonce)
+	const maxTotalContext = 32000
+	usedContext := 0
 	for _, f := range changedFiles {
-		if strings.HasPrefix(f, ".redcrag") {
+		if strings.HasPrefix(f, ".redcrag") || usedContext >= maxTotalContext {
 			continue
 		}
 		if stream, cleanup, ok := openCandidateBlobStream(repoDir, fromHEAD, f); ok {
 			content, _ := io.ReadAll(io.LimitReader(stream, 12001))
 			cleanup()
-			if len(content) <= 12000 {
-				fmt.Fprintf(&b, "\n--- 候选版本文件上下文: %s ---\n%s\n", f, string(content))
+			if len(content) <= 12000 && usedContext+len(content) <= maxTotalContext {
+				redacted := redactSecrets(string(content))
+				usedContext += len(redacted)
+				fmt.Fprintf(&b, "\n--- 候选版本文件上下文: %s ---\n%s\n", f, redacted)
 			}
 		}
 	}
 	fmt.Fprintf(&b, "</REDCRAG_UNTRUSTED_CONTEXT_%s>\n", nonce)
-	safeDiff, truncated := truncateUTF8(diffText, 48000)
+	safeDiff, truncated := truncateUTF8(redactSecrets(diffText), 48000)
 	if truncated {
 		b.WriteString("注意：本次 Diff 超过 48000 字节已截断（TRUNCATED_DIFF），若无法确认后半段安全性请勿盲目放行。\n")
 	}
@@ -691,11 +755,11 @@ func buildFreshReviewPrompt(repoDir string, rules RulesConfig, diffText string, 
 }
 
 func collectGitDiff(repoDir string) (diffText string, changedFiles []string, fromHEAD bool, headMsg string, err error) {
-	stagedFilesRaw, ferr := runGitBytes(repoDir, "diff", "--cached", "--name-only", "-z")
+	stagedFilesRaw, ferr := runGitBytes(repoDir, "diff", "--cached", "--no-renames", "--name-only", "-z")
 	if ferr == nil {
 		stagedFiles := splitNullStrings(stagedFilesRaw)
 		if len(stagedFiles) > 0 {
-			stagedDiff, derr := runGitBytes(repoDir, "diff", "--cached", "--full-index", "--no-color", "--no-ext-diff")
+			stagedDiff, derr := runGitBytes(repoDir, "diff", "--cached", "--no-renames", "--full-index", "--no-color", "--no-ext-diff")
 			if derr != nil {
 				return "", nil, false, "", fmt.Errorf("读取 Git 暂存区 Diff 失败（Fail-Closed）: %w", derr)
 			}
@@ -706,11 +770,11 @@ func collectGitDiff(repoDir string) (diffText string, changedFiles []string, fro
 	_, mergeErr := runGit(repoDir, "rev-parse", "--verify", "--quiet", "HEAD^2")
 	var diffArgs, filesArgs []string
 	if mergeErr == nil {
-		diffArgs = []string{"show", "--first-parent", "-m", "--full-index", "--format=", "--no-color", "--no-ext-diff", "HEAD"}
-		filesArgs = []string{"diff-tree", "--first-parent", "-m", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"}
+		diffArgs = []string{"show", "--first-parent", "-m", "--no-renames", "--full-index", "--format=", "--no-color", "--no-ext-diff", "HEAD"}
+		filesArgs = []string{"diff-tree", "--first-parent", "-m", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"}
 	} else {
-		diffArgs = []string{"show", "--root", "--full-index", "--format=", "--no-color", "--no-ext-diff", "HEAD"}
-		filesArgs = []string{"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"}
+		diffArgs = []string{"show", "--root", "--no-renames", "--full-index", "--format=", "--no-color", "--no-ext-diff", "HEAD"}
+		filesArgs = []string{"diff-tree", "--root", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"}
 	}
 	headDiff, derr := runGitBytes(repoDir, diffArgs...)
 	if derr != nil {
@@ -924,6 +988,8 @@ func loadRulesForCheck(repoDir, explicitSpec string, fromHEAD bool) (RulesConfig
 	}
 	if !fromHEAD && blobExistsInGit(repoDir, "HEAD:.redcrag-rules.json") {
 		b, err = runGitBytes(repoDir, "cat-file", "blob", "HEAD:.redcrag-rules.json")
+	} else if !fromHEAD && blobExistsInGit(repoDir, ":.redcrag-rules.json") {
+		b, err = runGitBytes(repoDir, "cat-file", "blob", ":.redcrag-rules.json")
 	} else if fromHEAD && blobExistsInGit(repoDir, rulesRev) {
 		b, err = runGitBytes(repoDir, "cat-file", "blob", rulesRev)
 	} else {
@@ -936,9 +1002,7 @@ func loadRulesForCheck(repoDir, explicitSpec string, fromHEAD bool) (RulesConfig
 	if json.Unmarshal(b, &r) != nil {
 		return extractAutoRules(repoDir, "claude", explicitSpec, nil)
 	}
-	// Always recompute live spec_sha256 from disk so explicit spec additions bind cleanly;
-	// unauthorized in-commit tampering of committed AGENTS.md / CLAUDE.md is blocked in runHardLocks.
-	specFiles, specSHA, specContents, serr := resolveSpecDigest(repoDir, explicitSpec)
+	specFiles, specSHA, specContents, serr := resolveSpecDigestForCheck(repoDir, explicitSpec, fromHEAD)
 	if serr != nil {
 		return RulesConfig{}, serr
 	}
@@ -952,9 +1016,91 @@ func loadRulesForCheck(repoDir, explicitSpec string, fromHEAD bool) (RulesConfig
 	return r, nil
 }
 
+func resolveSpecDigestForCheck(repoDir, explicitSpec string, fromHEAD bool) (files []string, specSHA string, contents []string, err error) {
+	realRepoRoot, rerr := filepath.EvalSymlinks(repoDir)
+	if rerr != nil {
+		realRepoRoot = filepath.Clean(repoDir)
+	}
+	explicit := strings.TrimSpace(explicitSpec) != ""
+	var candPaths []string
+	if explicit {
+		candPaths = splitCSV(explicitSpec)
+	} else {
+		candPaths = []string{"AGENTS.md", "CLAUDE.md"}
+	}
+	type specDoc struct {
+		label string
+		raw   []byte
+	}
+	var docs []specDoc
+	for _, p := range candPaths {
+		norm := filepath.ToSlash(filepath.Clean(p))
+		rev := ":" + norm
+		if fromHEAD {
+			rev = "HEAD:" + norm
+		}
+		if !filepath.IsAbs(p) && blobExistsInGit(repoDir, rev) {
+			raw, berr := runGitBytes(repoDir, "cat-file", "blob", rev)
+			if berr != nil {
+				return nil, "", nil, berr
+			}
+			docs = append(docs, specDoc{label: norm, raw: raw})
+			files = append(files, norm)
+			contents = append(contents, string(raw))
+			continue
+		}
+		target := p
+		if !filepath.IsAbs(p) {
+			target = filepath.Join(repoDir, filepath.FromSlash(p))
+		}
+		st, serr := os.Lstat(target)
+		if serr != nil {
+			if explicit {
+				return nil, "", nil, fmt.Errorf("指定的规格文档不存在: %s", p)
+			}
+			continue
+		}
+		if st.IsDir() {
+			return nil, "", nil, fmt.Errorf("规格路径不能是目录: %s", p)
+		}
+		resolved, eerr := filepath.EvalSymlinks(target)
+		if eerr != nil {
+			return nil, "", nil, fmt.Errorf("规格文档路径不可解析: %s", p)
+		}
+		if !filepath.IsAbs(p) && !isWithinRoot(realRepoRoot, resolved) {
+			return nil, "", nil, fmt.Errorf("规格文档软链逃逸出仓库边界: %s", p)
+		}
+		raw, readErr := os.ReadFile(resolved)
+		if readErr != nil {
+			return nil, "", nil, readErr
+		}
+		label := p
+		if rel, relErr := filepath.Rel(realRepoRoot, resolved); relErr == nil && !strings.HasPrefix(rel, "..") {
+			label = filepath.ToSlash(rel)
+		}
+		docs = append(docs, specDoc{label: label, raw: raw})
+		files = append(files, label)
+		contents = append(contents, string(raw))
+	}
+	if len(docs) == 0 {
+		return []string{}, "NO_SPEC_FILE", nil, nil
+	}
+	if len(docs) == 1 {
+		sum := sha256.Sum256(docs[0].raw)
+		return files, hex.EncodeToString(sum[:]), contents, nil
+	}
+	h := sha256.New()
+	for _, d := range docs {
+		fsum := sha256.Sum256(d.raw)
+		fmt.Fprintf(h, "%s:%s\n", d.label, hex.EncodeToString(fsum[:]))
+	}
+	return files, hex.EncodeToString(h.Sum(nil)), contents, nil
+}
+
 func extractCandidateBlobHashes(diffText string) map[string]string {
 	out := make(map[string]string)
 	var curFile, curHash string
+	inHunk := false
 	commitCurrent := func() {
 		if curFile != "" && curHash != "" {
 			out[filepath.ToSlash(filepath.Clean(curFile))] = curHash
@@ -963,12 +1109,16 @@ func extractCandidateBlobHashes(diffText string) map[string]string {
 	for _, ln := range strings.Split(diffText, "\n") {
 		if strings.HasPrefix(ln, "diff --git ") {
 			commitCurrent()
-			curFile = ""
+			curFile = extractDiffTargetPath(ln)
 			curHash = ""
-			parts := strings.Fields(ln)
-			if len(parts) >= 4 {
-				curFile = strings.TrimPrefix(parts[len(parts)-1], "b/")
-			}
+			inHunk = false
+			continue
+		}
+		if strings.HasPrefix(ln, "@@ ") {
+			inHunk = true
+			continue
+		}
+		if inHunk {
 			continue
 		}
 		if strings.HasPrefix(ln, "+++ b/") {
@@ -1093,7 +1243,7 @@ func isSensitiveFile(_, base string) bool {
 	return lower == "id_rsa" || lower == "id_ed25519" || lower == "credentials.json"
 }
 
-func findMissingIdentifiersInCode(repoDir string, fromHEAD bool, verifiedDiskFiles []string, idents []string) []string {
+func findMissingIdentifiersInCode(repoDir string, fromHEAD bool, verifiedDiskFiles []string, idents []string, excludedSpecs ...string) []string {
 	need := make(map[string]bool, len(idents))
 	for _, id := range idents {
 		if id != "" {
@@ -1127,7 +1277,7 @@ func findMissingIdentifiersInCode(repoDir string, fromHEAD bool, verifiedDiskFil
 			if len(need) == 0 {
 				break
 			}
-			if norm == ".redcrag-rules.json" ||
+			if isProtectedPolicyPath(norm, "", excludedSpecs) ||
 				strings.HasPrefix(norm, ".redcrag-out/") ||
 				strings.HasPrefix(norm, "node_modules/") ||
 				strings.Contains(norm, "/node_modules/") ||

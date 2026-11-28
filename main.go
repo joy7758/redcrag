@@ -212,6 +212,12 @@ func cmdVerify(args []string) error {
 	var flagArgs []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			if i+1 < len(args) {
+				positional = append(positional, args[i+1:]...)
+			}
+			break
+		}
 		if strings.HasPrefix(arg, "-") {
 			flagArgs = append(flagArgs, arg)
 			if !strings.Contains(arg, "=") && valueFlags[arg] && i+1 < len(args) {
@@ -225,8 +231,14 @@ func cmdVerify(args []string) error {
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
-	if len(positional) < 1 {
-		return errors.New("请指定待核验的 receipt.json 路径")
+	pubFlagProvided := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "pub" {
+			pubFlagProvided = true
+		}
+	})
+	if len(positional) != 1 {
+		return errors.New("请指定唯一的待核验 receipt.json 路径")
 	}
 	raw, err := os.ReadFile(positional[0])
 	if err != nil {
@@ -246,7 +258,7 @@ func cmdVerify(args []string) error {
 	}
 	if err := VerifyReceiptWithOptions(rec, VerifyOptions{
 		PinnedPublicKeyHex:    pinnedPub,
-		RequirePinnedPub:      *pubPath != "",
+		RequirePinnedPub:      pubFlagProvided,
 		ExpectedProjectName:   *expectProject,
 		ExpectedHeadCommitSHA: *expectHead,
 		ExpectedDiffSHA256:    *expectDiff,
@@ -338,7 +350,9 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 
 	testExit := 0
 	testOutSHA := ""
-	if strings.TrimSpace(opt.TestCmd) != "" {
+	if hardLockBlocked {
+		items = append(items, CheckItem{Code: "REAL_TEST", Title: "干净子进程测试复跑", Status: "SKIPPED", Summary: "前置硬门禁已拦截（含考卷/规则/密钥/越界风险），已中止执行仓库测试命令以防风险扩散"})
+	} else if strings.TrimSpace(opt.TestCmd) != "" {
 		code, outHash, summary := runRealTests(opt.RepoDir, opt.TestCmd)
 		testExit = code
 		testOutSHA = outHash
@@ -372,6 +386,13 @@ func ExecuteCheck(opt CheckOptions) (*Receipt, error) {
 			verdict = "BLOCK"
 			break
 		}
+	}
+
+	if err := ensureSafeDirWithinRepo(opt.RepoDir, opt.OutDir); err != nil {
+		return nil, err
+	}
+	if err := ensureSafeDirWithinRepo(opt.RepoDir, opt.KeyDir); err != nil {
+		return nil, err
 	}
 
 	priv, _, err := LoadOrCreatePrivateKey(opt.KeyDir)
@@ -457,6 +478,43 @@ func writeFileSafeNoSymlink(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	cleanup = false
+	return nil
+}
+
+func ensureSafeDirWithinRepo(repoDir, dir string) error {
+	if st, err := os.Lstat(dir); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("拒绝使用符号链接目录: %s", dir)
+	}
+	if strings.TrimSpace(repoDir) == "" {
+		return nil
+	}
+	absRepo, err1 := filepath.Abs(repoDir)
+	absDir, err2 := filepath.Abs(dir)
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	if !isWithinRoot(absRepo, absDir) {
+		return nil
+	}
+	realRepo, rerr := filepath.EvalSymlinks(absRepo)
+	if rerr != nil {
+		realRepo = absRepo
+	}
+	cur := absDir
+	for {
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			resolved, eerr := filepath.EvalSymlinks(cur)
+			if eerr != nil || !isWithinRoot(realRepo, resolved) {
+				return fmt.Errorf("仓库内目录包含越界符号链接: %s", dir)
+			}
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || !isWithinRoot(absRepo, parent) {
+			break
+		}
+		cur = parent
+	}
 	return nil
 }
 

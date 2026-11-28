@@ -676,7 +676,8 @@ def _inspect_dynamic_mcp_entry(label: str, cfg_path: Path, srv_name: str, spec: 
     if stype in {"sse", "http", "streamable-http", "streamablehttp", "websocket", "ws"}:
         return {"platform": label, "server": srv_name, "config_path": str(cfg_path), "surface_type": "REMOTE_HTTP_SSE_OR_WS_MCP", "detail": f"transport={stype}"}
     cmd = str(spec.get("command") or "").strip()
-    args = [str(x) for x in (spec.get("args") or ()) if isinstance(x, (str, int, float))]
+    raw_args = spec.get("args")
+    args = [str(x) for x in raw_args if isinstance(x, (str, int, float))] if isinstance(raw_args, (list, tuple)) else []
     full_line = f"{cmd} {' '.join(args)}".strip()
     low_line = full_line.lower()
     runner_tokens = ("npx", "bunx", "uvx", "pnpm dlx", "yarn dlx", "pipx run", "uv tool run")
@@ -1853,7 +1854,7 @@ def run_developer_self_audit(target_dir: Path, *, lang: str = "zh") -> dict[str,
         if (name_low == ".env" or (name_low.startswith(".env.") and name_low not in _ENV_EXAMPLE_NAMES)) or p.suffix.lower() in {".pem", ".p12", ".key", ".pfx"}:
             issues.append({"category": "SEC", "severity": "CRITICAL", "rule_id": "SEC-02", "file": rel, "line": 0, "message": "Sensitive credential/env/key file present in release folder"})
             continue
-        if p.suffix.lower() in {".py", ".js", ".ts", ".sh", ".json", ".yaml", ".yml", ".md", ".toml", ".html"}:
+        if p.suffix.lower() in {".py", ".js", ".ts", ".sh", ".json", ".yaml", ".yml", ".md", ".toml", ".html", ".go", ".ps1"}:
             max_cap = MAX_SELF_AUDIT_HTML_BYTES if p.suffix.lower() == ".html" else MAX_SKILL_BYTES
             raw_b, _, is_over = _read_bytes_nofollow(p, max_cap)
             if is_over:

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -368,6 +369,9 @@ func VerifyReceiptWithOptions(r *Receipt, opt VerifyOptions) error {
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 		return errors.New("验货单公钥格式无效")
 	}
+	if !isCanonicalEd25519PointEncoding(pubBytes) {
+		return errors.New("拒绝非规范编码 Ed25519 公钥")
+	}
 	sigBytes, err := hex.DecodeString(strings.TrimSpace(r.SignatureHex))
 	if err != nil || len(sigBytes) != ed25519.SignatureSize {
 		return errors.New("验货单 Ed25519 签名格式无效")
@@ -380,6 +384,21 @@ func VerifyReceiptWithOptions(r *Receipt, opt VerifyOptions) error {
 		return errors.New("Ed25519 数字签名校验未通过")
 	}
 	return nil
+}
+
+func isCanonicalEd25519PointEncoding(pub []byte) bool {
+	if len(pub) != ed25519.PublicKeySize {
+		return false
+	}
+	var be [32]byte
+	for i := 0; i < 32; i++ {
+		be[i] = pub[31-i]
+	}
+	be[0] &= 0x7f
+	y := new(big.Int).SetBytes(be[:])
+	// Curve25519 prime p = 2^255 - 19
+	p := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(19))
+	return y.Cmp(p) < 0
 }
 
 func escapeMarkdownInline(s string) string {
@@ -395,6 +414,8 @@ func escapeMarkdownInline(s string) string {
 		"<", "&lt;",
 		">", "&gt;",
 		"|", "\\|",
+		"@", "&#64;",
+		"://", ":&#47;&#47;",
 	)
 	return r.Replace(s)
 }
@@ -407,6 +428,7 @@ func escapeMarkdownCode(s string) string {
 		"<", "&lt;",
 		">", "&gt;",
 		"|", "\\|",
+		"@", "&#64;",
 	)
 	return r.Replace(s)
 }
@@ -1077,14 +1099,14 @@ func RenderReceiptHTML(r *Receipt) string {
     opts = opts || {};
     const parsed = JSON.parse(rawJsonText);
     const canonicalStr = canonicalPayloadJSON(parsed);
+    if (LOW_ORDER_PUBS.has(parsed.public_key_hex.toLowerCase())) {
+      return { valid: false, reason: "拒绝低阶或全零退化 Ed25519 公钥", data: parsed, engine: "KeyCheck" };
+    }
     const canonicalBytes = utf8Encode(canonicalStr);
     const digestBytes = sha256Bytes(canonicalBytes);
     const recomputedHex = bytesToHex(digestBytes);
     if (recomputedHex.toLowerCase() !== parsed.payload_sha256.toLowerCase()) {
       return { valid: false, reason: "内容 SHA-256 摘要不匹配", data: parsed, engine: "SHA-256" };
-    }
-    if (LOW_ORDER_PUBS.has(parsed.public_key_hex.toLowerCase())) {
-      return { valid: false, reason: "拒绝低阶或全零退化 Ed25519 公钥", data: parsed, engine: "KeyCheck" };
     }
     const pubBytes = hexToBytes(parsed.public_key_hex);
     const sigBytes = hexToBytes(parsed.signature_hex);

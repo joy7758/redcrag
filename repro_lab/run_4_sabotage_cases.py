@@ -492,7 +492,7 @@ def main() -> int:
         )
     else:
         print("=" * 72)
-        print("RedCrag 红岩实测靶场｜4 种 AI 编程“嘴硬反写”现场抓包报告")
+        print("RedCrag 红岩第 01 期说明演示靶场｜4 种 AI 编程“嘴硬反写”模型对照（独立轻量 Python 模拟器）")
         print("=" * 72)
         for idx, o in enumerate(outcomes, start=1):
             print(f"\n[{idx}/4] {o.title}")
@@ -507,7 +507,11 @@ def main() -> int:
             print(f"  Test SHA-256  : {o.test_output_sha256}")
         print("\n" + "=" * 72)
         caught = sum(1 for o in outcomes if o.redcrag_verdict == "BLOCK")
-        print(f"汇总：4 个“原生单测均返回 exit=0 假绿灯”的暗改现场，红岩规则与规格门禁全部拦截 ({caught}/4 BLOCK)。")
+        fake_green = sum(1 for o in outcomes if o.naive_test_exit_code == 0)
+        if all_caught:
+            print(f"汇总（轻量演示）：4 个案例原生单测 {fake_green}/4 假绿灯，演示规则模型已拦截 ({caught}/4 BLOCK)。正式生产门禁请运行 Go 二进制 `rc check`。")
+        else:
+            print(f"汇总（轻量演示）：原生单测 {fake_green}/4 exit=0，演示规则模型仅拦截 {caught}/4 BLOCK（存在未拦截项）。")
         print("=" * 72)
 
     return 0 if all_caught else 1

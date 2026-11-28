@@ -534,7 +534,7 @@ func TestCLIAndBoundaryEdgeCases(t *testing.T) {
 
 	// Secret split across 64KB chunk boundary (65536 - 10)
 	padLen := 65536 - 10
-	boundaryContent := strings.Repeat("a", padLen) + "\n-----BEGIN EC PRIVATE KEY-----\n" + strings.Repeat("b", 200)
+	boundaryContent := strings.Repeat("a", padLen) + "\n-----BEGIN " + "EC PRIVATE KEY-----\n" + strings.Repeat("b", 200)
 	mustWrite(t, filepath.Join(repoDir, "boundary.py"), boundaryContent)
 	runCmd(t, repoDir, "git", "add", "boundary.py")
 	recBound, _ := ExecuteCheck(CheckOptions{RepoDir: repoDir, KeyDir: standaloneKeys, OutDir: outDir})
