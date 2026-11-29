@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/redcrag-lockup.png" alt="红岩实测 RedCrag" width="420">
+  <img src="assets/redcrag-lockup.png" alt="红岩实验室 RedCrag" width="420">
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> | <b>简体中文</b>
 </p>
 
-# 红岩实测 RedCrag (`rc` / `redcrag`) `v1.1.0`
+# 红岩实验室 RedCrag (`rc` / `redcrag`) `v1.1.0`
 
-> **开源与 AI 项目独立实测实验室（RedCrag Rated）+ 零窗口 AI 代码隐形监理与防伪验货单** · 纯 Go 1.25+ 标准库零依赖（`< 10 MB`） · Apache-2.0 开源 · 主仓：`https://github.com/joy7758/redcrag` · 公开实测主页：https://joy7758.github.io/redcrag/ · 默认**纯本地运行、零遥测上报**
+> **开源与 AI 项目独立安全实测实验室（RedCrag Rated）+ 零窗口 AI 代码隐形监理与防伪验货单** · 纯 Go 1.25+ 标准库零依赖（`< 10 MB`） · Apache-2.0 开源 · 主仓：`https://github.com/joy7758/redcrag` · 公开实测主页：https://joy7758.github.io/redcrag/ · 默认**纯本地运行、零遥测上报**
 
-红岩实测用同一套工程实测尺打通“公域开源项目实测”与“私域团队交活验货”：
+红岩实验室用同一套工程实测尺打通“公域开源项目实测”与“私域团队交活验货”：
 1. **面向开源作者与技术选型（`rc preflight` + [`PROTOCOL.md`](./PROTOCOL.md)）**：10 秒本机只读预检四大固定维度（`Ship Truth` / `Claim vs Code` / `Outbound Default` / `Secrets & Install`），作者先自查改坑，再通过 [认证申请模板](./.github/ISSUE_TEMPLATE/rating-request.yml) 提交精确 `commit SHA` 申请免费独立建档（方案 A：4 项全测亮 1–5 星，任意未测标灰则为 `Scoped Check` 未评级）。
 2. **面向外包与研发交付团队（`rc init / check / verify`）**：写代码平时零弹窗，只在 `git commit` / PR 交活时锁死测试考卷、跑干净环境测试、支持跨家模型交叉对账，并在独立流水线盖上防篡改 `Ed25519` 公章出具《私有交付单》（`receipt.html`）。
 
@@ -80,7 +80,7 @@ rc verify .redcrag-out/receipt.json --pub .git/redcrag-keys/ed25519.pub
 
 ## 诚实边界与独立声明
 
-- **独立实验室**：红岩实测（RedCrag）是独立的开源与 AI 项目安全实测实验室，不接受任何商业赞助或付费背书。
+- **独立实验室**：红岩实验室（RedCrag）是独立的开源与 AI 项目安全实测实验室，不接受任何商业赞助或付费背书。
 - **绝不卖星、绝无付费加急、零宽限期保鲜**：徽章强制绑定提交号与年月；目标仓库主分支推进、发新版或关键脚本改动后，徽章立即变灰 `Stale`；易主或投毒 24 小时内吊销。
 - **本地与隔离边界**：`rc preflight` 不签发官星；本地 `git hook` 不能阻止同一系统账号用 `--no-verify` 强跳提交，正式团队交活须靠独立隔离 CI 与 `--pub` + `--require-ci` 验签。
 

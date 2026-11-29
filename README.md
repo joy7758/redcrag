@@ -10,7 +10,7 @@
 
 > **Independent Open-Source & AI Tool Safety Lab (`RedCrag Rated`) + Zero-GUI Commit Supervisor (`rc`) with Ed25519 Offline Delivery Receipts** (`Go 1.25+` stdlib only, zero external deps, `<10 MB`, `Apache-2.0`) · Live homepage: https://joy7758.github.io/redcrag/. Runs **completely locally by default with zero network telemetry**.
 
-RedCrag (`红岩实测`) applies one transparent engineering rubric across both sides of the AI coding workflow:
+RedCrag (`红岩实验室`) applies one transparent engineering rubric across both sides of the AI coding workflow:
 1. **For Open-Source Maintainers & Evaluators (`rc preflight` + [`PROTOCOL.md`](./PROTOCOL.md))**: Run a 10-second read-only local pre-flight check across 4 fixed pillars (`Ship Truth`, `Claim vs Code`, `Outbound Default`, `Secrets & Install`), patch red flags before publishing, and submit an exact commit SHA via [Rating Request](./.github/ISSUE_TEMPLATE/rating-request.yml) for free isolated review (`can_self_approve = false`).
 2. **For Engineering & Outsourcing Delivery Teams (`rc init / check / verify`)**: Stay invisible while coding, lock test suites and required fields at `git commit` / PR handoff, run clean-env tests + optional cross-model checks, and verify offline `Ed25519` HTML delivery receipts (`receipt.html`).
 
