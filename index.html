@@ -1,0 +1,2933 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>红岩实测 RedCrag · 你使用的开源项目安全吗？ | 开源与 AI 项目独立安全实测榜</title>
+  <meta name="description" content="红岩实测 RedCrag：GitHub 开源与 AI 项目独立安全实测榜，提供四大固定维度源码核查、10 秒本机只读预检 rc preflight 与 Ed25519 私有代码交付验货单。">
+  <link rel="icon" href="assets/redcrag-icon-transparent.png" type="image/png">
+  <style>
+    :root {
+      /* RedCrag Safety Lab live palette tokens */
+      --color-primary-yellow: #ffdc00;
+      --color-yellow-300: #ffe95c;
+      --color-mustard-600: #ffc629;
+      --color-primary-black: #232233;
+      --color-black-base: #15151b;
+      --color-black-500: #373a36;
+      --color-black-400: #585a69;
+      --color-black-300: #babcc8;
+      --color-black-button: #20292f;
+      --color-white: #ffffff;
+      --color-grey-400: #ededf1;
+      --color-grey-300: #e7e7e7;
+      --color-grey-200: #f9f9f9;
+      --color-background-darkest: #18181e;
+      --color-background-dark: #1e1d23;
+      --color-element-level-1: #25252a;
+      --color-element-level-2: #36343d;
+
+      /* Option A traffic light states */
+      --color-good: #16b364;
+      --color-good-bg: #ecfdf5;
+      --color-adequate: #ffc629;
+      --color-adequate-ink: #7b3306;
+      --color-adequate-bg: #fefce8;
+      --color-marginal: #ff7b00;
+      --color-marginal-bg: #fff7ed;
+      --color-poor: #b50600;
+      --color-poor-bg: #ffeeed;
+      --color-not-tested: #585a69;
+      --color-not-tested-bg: #f3f4f6;
+
+      --layout-content-max-width: 1280px;
+      --font-sans: Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+    section[id], article[id], div[id] { scroll-margin-top: 88px; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--color-white);
+      color: var(--color-black-base);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    a { color: inherit; }
+    button { font-family: inherit; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--layout-content-max-width);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    .mono-inline {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--color-grey-400);
+      color: var(--color-black-base);
+      padding: 2px 6px;
+      border-radius: 4px;
+      word-break: break-all;
+    }
+
+    /* ============================================================
+       Shared RedCrag Pill Buttons
+       ============================================================ */
+    .btn-yellow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 48px;
+      padding: 0 24px;
+      border-radius: 9999px;
+      background: var(--color-primary-yellow);
+      color: var(--color-black-base);
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1;
+      text-decoration: none;
+      border: 0;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, transform 0.15s ease;
+    }
+    .btn-yellow:hover { background: var(--color-yellow-300); }
+    .btn-yellow:active { transform: translateY(1px); }
+
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 44px;
+      padding: 0 24px;
+      border-radius: 9999px;
+      background: var(--color-white);
+      color: var(--color-black-base);
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1;
+      text-decoration: none;
+      border: 1px solid var(--color-grey-300);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .btn-outline:hover {
+      border-color: var(--color-black-base);
+      background: var(--color-grey-200);
+    }
+
+    /* ============================================================
+       Band 1: Sticky White Header (78px desktop)
+       ============================================================ */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: var(--color-white);
+      border-bottom: 1px solid var(--color-grey-300);
+    }
+    .header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      min-height: 78px;
+      padding: 14px 48px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      flex-shrink: 0;
+    }
+    .brand-logo-img {
+      display: block;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+    }
+    .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      letter-spacing: -0.02em;
+    }
+    .brand-sub {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--color-black-400);
+    }
+
+    /* Reusable Pill Search Bar */
+    .pill-search {
+      display: flex;
+      align-items: center;
+      background: var(--color-white);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 9999px;
+      overflow: hidden;
+      height: 44px;
+      flex: 1;
+      max-width: 560px;
+      min-width: 0;
+    }
+    .pill-search-icon {
+      display: inline-flex;
+      align-items: center;
+      padding-left: 16px;
+      color: var(--color-black-base);
+      flex-shrink: 0;
+    }
+    .pill-search input {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      border: 0;
+      outline: 0;
+      padding: 0 12px;
+      font-size: 14px;
+      color: var(--color-black-base);
+      background: transparent;
+      font-family: inherit;
+    }
+    .pill-search input::placeholder { color: var(--color-black-400); }
+    .pill-search button {
+      height: 100%;
+      border: 0;
+      background: var(--color-primary-yellow);
+      color: var(--color-black-base);
+      font-size: 14px;
+      font-weight: 700;
+      padding: 0 28px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 0.15s ease;
+    }
+    .pill-search button:hover { background: var(--color-yellow-300); }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+    .header-pill-link {
+      height: 46px;
+      padding: 0 22px;
+      border-radius: 9999px;
+      border: 1px solid var(--color-grey-300);
+      background: var(--color-white);
+      color: var(--color-black-base);
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .header-pill-link:hover {
+      border-color: var(--color-black-base);
+      background: var(--color-grey-200);
+    }
+    .hamburger-btn {
+      width: 48px;
+      height: 48px;
+      border-radius: 9999px;
+      border: 0;
+      background: transparent;
+      color: var(--color-black-base);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .hamburger-btn:hover { background: var(--color-grey-200); }
+
+    /* Dark Slide-Over Menu Drawer */
+    .nav-drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(21, 21, 27, 0.55);
+      display: none;
+    }
+    .nav-drawer-backdrop.is-open { display: block; }
+    .nav-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-width: 400px;
+      z-index: 100;
+      background: var(--color-black-base);
+      color: var(--color-white);
+      padding: 28px 28px 36px;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow-y: auto;
+      box-shadow: -12px 0 40px rgba(0, 0, 0, 0.45);
+    }
+    .nav-drawer.is-open { display: flex; }
+    .drawer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--color-element-level-2);
+    }
+    .drawer-close {
+      width: 40px;
+      height: 40px;
+      border-radius: 9999px;
+      border: 1px solid var(--color-element-level-2);
+      background: var(--color-element-level-1);
+      color: var(--color-white);
+      font-size: 20px;
+      cursor: pointer;
+    }
+    .drawer-list {
+      list-style: none;
+      margin: 20px 0 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .drawer-list a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-decoration: none;
+      color: var(--color-white);
+      font-size: 19px;
+      padding: 6px 0;
+    }
+    .drawer-list a:hover { color: var(--color-primary-yellow); }
+    .drawer-sublist {
+      list-style: none;
+      margin: 22px 0 0;
+      padding: 20px 0 0;
+      border-top: 1px solid var(--color-element-level-2);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .drawer-sublist a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-decoration: none;
+      color: var(--color-black-300);
+      font-size: 15px;
+    }
+    .drawer-sublist a:hover { color: var(--color-primary-yellow); }
+
+    /* ============================================================
+       Band 2: Full-Bleed Dark Lab Hero
+       ============================================================ */
+    .hero-band {
+      position: relative;
+      background-color: #15151b;
+      background-image:
+        radial-gradient(circle at 50% 42%, rgba(255, 220, 0, 0.14), rgba(21, 21, 27, 0) 56%),
+        linear-gradient(125deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+        linear-gradient(235deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%);
+      background-size: 100% 100%, 420px 420px, 420px 420px;
+      color: var(--color-white);
+      padding: 96px 24px 104px;
+      text-align: center;
+      overflow: hidden;
+    }
+    .hero-grid-overlay {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      background-size: 56px 56px;
+      pointer-events: none;
+    }
+    .hero-chevron-deco {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.22;
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 420' fill='none'%3E%3Cpath d='M520 -40 L730 210 L520 460 L660 460 L870 210 L660 -40 Z' fill='%23ffdc00' fill-opacity='0.14'/%3E%3Cpath d='M740 -40 L950 210 L740 460 L880 460 L1090 210 L880 -40 Z' fill='%23ffdc00' fill-opacity='0.08'/%3E%3C/svg%3E") center/cover no-repeat;
+    }
+    .hero-inner {
+      position: relative;
+      z-index: 2;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .hero-h1 {
+      margin: 0 0 12px;
+      font-size: 60px;
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      color: var(--color-white);
+    }
+    .hero-sub {
+      margin: 0 0 28px;
+      font-size: 16px;
+      color: #dedde3;
+    }
+    .hero-search {
+      height: 58px;
+      max-width: 640px;
+      margin: 0 auto;
+      border: 0;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+    }
+    .hero-search button { padding: 0 32px; font-size: 15px; }
+
+    /* ============================================================
+       Band 3: "按项目生态筛选" Strip (mirrors Search by brand)
+       ============================================================ */
+    .brand-strip-band {
+      background: var(--color-white);
+      border-bottom: 1px solid var(--color-grey-300);
+      padding: 28px 0;
+    }
+    .brand-strip-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .brand-strip-label {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      white-space: nowrap;
+    }
+    .brand-tiles {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .brand-tile {
+      width: 96px;
+      height: 76px;
+      border: 1px solid var(--color-grey-300);
+      border-radius: 6px;
+      background: var(--color-white);
+      color: var(--color-black-base);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+    }
+    .brand-tile:hover {
+      border-color: var(--color-black-base);
+      transform: translateY(-1px);
+    }
+    .brand-tile.is-active {
+      border: 2px solid var(--color-black-base);
+      background: #fffceb;
+    }
+
+    /* ============================================================
+       Light Geometric Chevron Canvas (shared across light showcase sections)
+       ============================================================ */
+    .chevron-canvas {
+      background-color: var(--color-white);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 700' fill='none'%3E%3Cpolygon points='0,0 720,350 0,700' fill='%23f9f9f9'/%3E%3Cpolygon points='1440,0 720,350 1440,700' fill='%23f9f9f9'/%3E%3C/svg%3E");
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+    }
+
+    .section-title {
+      margin: 0 0 12px;
+      text-align: center;
+      font-size: 36px;
+      font-weight: 400;
+      line-height: 1.28;
+      color: var(--color-black-base);
+    }
+    .section-lead {
+      margin: 0 auto 28px;
+      max-width: 680px;
+      text-align: center;
+      font-size: 15px;
+      color: var(--color-black-400);
+    }
+
+    /* ============================================================
+       Band 4: Latest Project Safety Ratings + Detail Panel
+       ============================================================ */
+    .ratings-section { padding: 64px 0 72px; }
+    .ratings-status-line {
+      text-align: center;
+      font-size: 13px;
+      color: var(--color-black-400);
+      margin: -14px 0 28px;
+    }
+    .ratings-cards-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 340px));
+      justify-content: center;
+      gap: 24px;
+    }
+    .rating-card {
+      background: var(--color-white);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 8px;
+      padding: 20px 18px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+    }
+    .rating-card:hover {
+      border-color: var(--color-black-base);
+      transform: translateY(-2px);
+      box-shadow: 0 10px 26px rgba(21, 21, 27, 0.08);
+    }
+    .rating-card.is-selected {
+      border: 2px solid var(--color-black-base);
+      box-shadow: 0 12px 30px rgba(21, 21, 27, 0.1);
+    }
+    .card-org-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-black-400);
+      margin-bottom: 4px;
+    }
+    .card-repo-title {
+      margin: 0 0 14px;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      word-break: break-word;
+    }
+
+    /* Visual 4-pillar schematic inside card body */
+    .card-rig-stage {
+      width: 100%;
+      background: var(--color-grey-200);
+      border: 1px solid var(--color-grey-400);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 16px;
+    }
+    .rig-mini-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .rig-mini-cell {
+      background: var(--color-white);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 6px;
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .rig-mini-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--color-black-400);
+    }
+    .rig-state-dot {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .state-GOOD { background: var(--color-good); color: #fff; }
+    .state-ADEQUATE { background: var(--color-adequate); color: var(--color-adequate-ink); }
+    .state-MARGINAL { background: var(--color-marginal); color: #fff; }
+    .state-POOR { background: var(--color-poor); color: #fff; }
+    .state-NOT_TESTED { background: var(--color-not-tested-bg); color: var(--color-not-tested); border: 1px solid var(--color-black-300); }
+
+    /* High-contrast black rating pill */
+    .rating-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 38px;
+      border-radius: 9999px;
+      background: var(--color-black-base);
+      color: var(--color-white);
+      overflow: hidden;
+      margin-bottom: 10px;
+      max-width: 100%;
+    }
+    .rating-pill-sha {
+      height: 100%;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      border-right: 1px solid var(--color-element-level-2);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--color-white);
+      white-space: nowrap;
+    }
+    .rating-pill-verdict {
+      height: 100%;
+      padding: 0 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .rating-pill-stars {
+      color: var(--color-primary-yellow);
+      font-size: 15px;
+      letter-spacing: 2px;
+    }
+    .rating-pill-scoped {
+      color: var(--color-primary-yellow);
+      font-size: 11px;
+      letter-spacing: 0.03em;
+    }
+    .card-track-caption {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--color-black-400);
+      font-weight: 600;
+    }
+
+    /* Detail Assessment Sheet */
+    .assessment-sheet {
+      margin-top: 32px;
+      background: var(--color-white);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 12px;
+      padding: 32px;
+      box-shadow: 0 12px 32px rgba(21, 21, 27, 0.05);
+    }
+    .sheet-top-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 32px;
+      align-items: start;
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--color-grey-300);
+    }
+    .sheet-repo-heading {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .sheet-repo-heading h3 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 700;
+      color: var(--color-black-base);
+    }
+    .sheet-pill-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .sheet-standard-pill {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 9999px;
+      border: 1px solid var(--color-grey-300);
+      background: var(--color-white);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-black-base);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sheet-verdict-label {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--color-black-base);
+      margin-bottom: 6px;
+    }
+    .sheet-verdict-text {
+      margin: 0 0 18px;
+      font-size: 15px;
+      color: var(--color-black-500);
+    }
+    .sheet-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .sheet-meta-cols {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--color-grey-400);
+    }
+    .sheet-meta-k {
+      font-size: 12px;
+      color: var(--color-black-400);
+    }
+    .sheet-meta-v {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
+    .sheet-evidence-panel {
+      background: var(--color-grey-200);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .sheet-evidence-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      margin: 0 0 10px;
+    }
+    .sheet-evidence-links {
+      margin: 0 0 14px;
+      padding-left: 18px;
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sheet-evidence-links a {
+      color: var(--color-black-base);
+      text-decoration: underline;
+      text-decoration-color: var(--color-primary-yellow);
+      text-underline-offset: 3px;
+    }
+    .sheet-fair-note {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--color-black-400);
+      line-height: 1.55;
+    }
+    .badge-chip-preview {
+      display: inline-flex;
+      align-items: stretch;
+      border-radius: 4px;
+      overflow: hidden;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .badge-chip-left {
+      background: var(--color-black-base);
+      color: var(--color-white);
+      padding: 4px 10px;
+    }
+    .badge-chip-right {
+      background: var(--color-primary-black);
+      color: var(--color-primary-yellow);
+      padding: 4px 10px;
+    }
+
+    /* 4 circular-icon pillar gauges below top grid */
+    .sheet-pillars-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+      padding-top: 24px;
+    }
+    .pillar-gauge-card {
+      border: 1px solid var(--color-grey-300);
+      border-radius: 10px;
+      padding: 18px 14px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      background: var(--color-white);
+    }
+    .pillar-circle-icon {
+      width: 58px;
+      height: 58px;
+      border-radius: 9999px;
+      background: var(--color-grey-200);
+      border: 1px solid var(--color-grey-300);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--color-black-base);
+    }
+    .pillar-gauge-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--color-black-base);
+    }
+    .pillar-gauge-short {
+      font-size: 12px;
+      color: var(--color-black-400);
+      line-height: 1.45;
+    }
+
+    .section-cta-center {
+      margin-top: 32px;
+      text-align: center;
+    }
+
+    /* ============================================================
+       Band 5 & Band 7: Full-Bleed Dark Highlight Banners
+       ============================================================ */
+    .dark-banner {
+      position: relative;
+      background: var(--color-black-base);
+      color: var(--color-white);
+      padding: 74px 24px;
+      text-align: center;
+      overflow: hidden;
+    }
+    .dark-banner-chevron {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 360' fill='none'%3E%3Cpath d='M560 -20 L740 180 L560 380 L670 380 L850 180 L670 -20 Z' fill='%23ffdc00' fill-opacity='0.18'/%3E%3C/svg%3E") center/cover no-repeat;
+    }
+    .dark-banner-inner {
+      position: relative;
+      z-index: 2;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .dark-banner h2 {
+      margin: 0 0 8px;
+      font-size: 36px;
+      font-weight: 400;
+      color: var(--color-white);
+    }
+    .dark-banner-big {
+      margin: 0 0 12px;
+      font-size: 38px;
+      font-weight: 700;
+      line-height: 1.22;
+      color: var(--color-white);
+    }
+    .dark-banner p {
+      margin: 0 auto 24px;
+      max-width: 640px;
+      font-size: 15px;
+      color: #dedde3;
+    }
+
+    /* ============================================================
+       Band 6: "按场景查看实测重点 ..." 3x2 Compact Icon Tiles
+       ============================================================ */
+    .explore-section { padding: 72px 0; background: var(--color-white); }
+    .explore-grid {
+      max-width: 620px;
+      margin: 28px auto 22px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .explore-tile {
+      border: 1px solid var(--color-grey-300);
+      border-radius: 8px;
+      background: var(--color-white);
+      padding: 28px 12px;
+      min-height: 176px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .explore-tile:hover {
+      border-color: var(--color-black-base);
+      transform: translateY(-2px);
+    }
+    .explore-tile.is-active {
+      border: 2px solid var(--color-black-base);
+      background: #fffceb;
+    }
+    .explore-tile-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-black-base);
+    }
+    .explore-detail-box {
+      max-width: 720px;
+      margin: 0 auto 28px;
+      background: var(--color-grey-200);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 8px;
+      padding: 16px 20px;
+      font-size: 14px;
+      color: var(--color-black-500);
+      text-align: center;
+    }
+
+    /* ============================================================
+       Maintainer CLI Box (below Band 7 dark CTA)
+       ============================================================ */
+    .cli-band {
+      padding: 48px 0 64px;
+      background: var(--color-grey-200);
+      border-bottom: 1px solid var(--color-grey-300);
+    }
+    .cli-box {
+      max-width: 880px;
+      margin: 0 auto;
+      background: var(--color-black-base);
+      color: var(--color-white);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 14px 32px rgba(21, 21, 27, 0.14);
+    }
+    .cli-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: var(--color-element-level-1);
+      border-bottom: 1px solid var(--color-element-level-2);
+      flex-wrap: wrap;
+    }
+    .cli-tabs { display: flex; gap: 8px; }
+    .cli-tab {
+      border: 1px solid var(--color-element-level-2);
+      background: transparent;
+      color: var(--color-black-300);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 16px;
+      border-radius: 9999px;
+      cursor: pointer;
+    }
+    .cli-tab[aria-selected="true"] {
+      background: var(--color-primary-yellow);
+      color: var(--color-black-base);
+      border-color: var(--color-primary-yellow);
+    }
+    .cli-copy-btn {
+      border: 1px solid var(--color-element-level-2);
+      background: var(--color-element-level-2);
+      color: var(--color-white);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 16px;
+      border-radius: 9999px;
+      cursor: pointer;
+    }
+    .cli-copy-btn.is-copied {
+      background: var(--color-good);
+      border-color: var(--color-good);
+      color: var(--color-white);
+    }
+    .cli-note {
+      padding: 14px 20px 0;
+      font-size: 13px;
+      color: var(--color-black-300);
+    }
+    .cli-pre {
+      margin: 0;
+      padding: 14px 20px 20px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.7;
+      color: #f9fafb;
+      overflow-x: auto;
+    }
+    .cli-honest-foot {
+      max-width: 880px;
+      margin: 14px auto 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--color-black-400);
+    }
+
+    /* ============================================================
+       Band 8: Latest News & Transparency Ledger (with yellow hairlines)
+       ============================================================ */
+    .news-section { padding: 72px 0; background: var(--color-white); }
+    .news-3col {
+      margin-top: 32px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0;
+    }
+    .news-col {
+      padding: 12px 28px 20px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .news-col + .news-col {
+      border-left: 1px solid var(--color-primary-yellow);
+    }
+    .news-kicker {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--color-black-400);
+      margin-bottom: 10px;
+    }
+    .news-title {
+      margin: 0 0 8px;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--color-black-base);
+      line-height: 1.38;
+    }
+    .news-date {
+      font-size: 13px;
+      color: var(--color-black-400);
+    }
+
+    /* ============================================================
+       Band 9: 2x2 Chevron Explainer Grid (How to read the stars?)
+       ============================================================ */
+    .explainer-2x2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-top: 1px solid var(--color-grey-300);
+      border-bottom: 1px solid var(--color-grey-300);
+    }
+    .explainer-tile {
+      padding: 64px 42px;
+      text-align: center;
+      background-color: var(--color-white);
+      background-image: linear-gradient(135deg, var(--color-grey-200) 48%, var(--color-white) 48%);
+      border-right: 1px solid var(--color-grey-300);
+      border-bottom: 1px solid var(--color-grey-300);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+    }
+    .explainer-tile:nth-child(2n) {
+      border-right: 0;
+      background-image: linear-gradient(225deg, var(--color-grey-200) 48%, var(--color-white) 48%);
+    }
+    .explainer-tile:nth-child(n+3) { border-bottom: 0; }
+    .explainer-tile h3 {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 400;
+      color: var(--color-black-base);
+    }
+    .explainer-tile p {
+      margin: 0;
+      max-width: 440px;
+      font-size: 14px;
+      color: var(--color-black-400);
+      line-height: 1.65;
+    }
+
+    /* ============================================================
+       Band 10: Live Interactive Ed25519 Tamper-Detection Lab
+       ============================================================ */
+    .receipt-section {
+      padding: 72px 0;
+      background: var(--color-grey-200);
+      border-bottom: 1px solid var(--color-grey-300);
+    }
+    .demo-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      background: var(--color-white);
+      border: 1px solid var(--color-grey-300);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 20px;
+    }
+    .demo-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn-tamper {
+      height: 44px;
+      padding: 0 22px;
+      border-radius: 9999px;
+      border: 0;
+      background: var(--color-poor);
+      color: var(--color-white);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-tamper:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-restore {
+      height: 44px;
+      padding: 0 22px;
+      border-radius: 9999px;
+      border: 1px solid var(--color-black-base);
+      background: var(--color-black-base);
+      color: var(--color-primary-yellow);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-restore:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .receipt-card {
+      background: var(--color-white);
+      border: 2px solid var(--color-good);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 12px 28px rgba(21, 21, 27, 0.06);
+    }
+    .receipt-card.is-tampered { border-color: var(--color-poor); }
+    .verify-banner {
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .verify-banner.is-valid {
+      background: var(--color-good-bg);
+      border-bottom: 1px solid #a7f3d0;
+    }
+    .verify-banner.is-tampered {
+      background: var(--color-poor-bg);
+      border-bottom: 1px solid #fecaca;
+    }
+    .verify-badge-text {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--color-good);
+    }
+    .verify-banner.is-tampered .verify-badge-text { color: var(--color-poor); }
+    .verify-sub { font-size: 13px; color: var(--color-black-500); margin-top: 4px; }
+    .verdict-pill {
+      padding: 6px 14px;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .verdict-pill.is-block { background: var(--color-poor); color: #fff; }
+    .verdict-pill.is-faked-pass { background: var(--color-adequate); color: var(--color-adequate-ink); }
+
+    .receipt-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px 20px;
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--color-grey-300);
+      font-size: 13px;
+    }
+    .receipt-table-wrap { overflow-x: auto; }
+    .receipt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .receipt-table th {
+      text-align: left;
+      padding: 12px 24px;
+      background: var(--color-grey-200);
+      border-bottom: 1px solid var(--color-grey-300);
+      color: var(--color-black-400);
+    }
+    .receipt-table td {
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--color-grey-300);
+      vertical-align: top;
+    }
+    .receipt-table tr.is-faked-row { background: var(--color-poor-bg); }
+    .status-tag {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .status-tag.is-pass { background: var(--color-good-bg); color: var(--color-good); }
+    .status-tag.is-block { background: var(--color-poor-bg); color: var(--color-poor); }
+    .status-tag.is-faked { background: var(--color-poor); color: #fff; }
+
+    .crypto-box {
+      padding: 18px 24px;
+      background: var(--color-grey-200);
+      border-top: 1px solid var(--color-grey-300);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .crypto-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .crypto-k { font-weight: 700; color: var(--color-black-400); min-width: 170px; }
+    .crypto-val { font-family: var(--font-mono); word-break: break-all; }
+    .crypto-val.is-ok { color: var(--color-good); font-weight: 700; }
+    .crypto-val.is-bad { color: var(--color-poor); font-weight: 700; }
+
+    .raw-json-details {
+      padding: 12px 24px 18px;
+      background: var(--color-white);
+      border-top: 1px solid var(--color-grey-300);
+      font-size: 13px;
+    }
+    .raw-json-pre {
+      margin: 12px 0 0;
+      padding: 14px;
+      border-radius: 8px;
+      background: var(--color-black-base);
+      color: #f3f4f6;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      overflow-x: auto;
+    }
+
+    /* ============================================================
+       Band 11 & 12: About RedCrag + 3-Col Grey Feature Strip
+       ============================================================ */
+    .about-band {
+      padding: 72px 24px;
+      text-align: center;
+      background-color: var(--color-white);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 340' fill='none'%3E%3Cpolygon points='0,0 720,170 0,340' fill='%23f9f9f9'/%3E%3Cpolygon points='1440,0 720,170 1440,340' fill='%23f9f9f9'/%3E%3C/svg%3E");
+      background-size: 100% 100%;
+    }
+    .about-underline {
+      width: 240px;
+      height: 2px;
+      background: var(--color-primary-yellow);
+      margin: 12px auto 20px;
+    }
+    .about-copy {
+      margin: 0 auto 24px;
+      max-width: 560px;
+      font-size: 15px;
+      color: var(--color-black-400);
+    }
+
+    .grey-strip {
+      background: linear-gradient(125deg, #8b8f99 0%, #6d7079 50%, #5c5f68 100%);
+      color: var(--color-white);
+      padding: 58px 24px;
+    }
+    .grey-strip-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+      text-align: center;
+    }
+    .grey-strip a {
+      text-decoration: none;
+      color: var(--color-white);
+      font-size: 22px;
+      font-weight: 400;
+      padding: 12px;
+    }
+    .grey-strip a:hover { color: var(--color-primary-yellow); }
+
+    /* ============================================================
+       Band 13: 3-Tier Footer
+       ============================================================ */
+    .footer-callout-band {
+      padding: 48px 0 28px;
+      background: var(--color-white);
+    }
+    .callout-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+    .callout-card {
+      background: var(--color-white);
+      border: 2px solid var(--color-grey-300);
+      border-radius: 16px;
+      padding: 22px 24px;
+      text-decoration: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s ease;
+    }
+    .callout-card:hover { border-color: var(--color-black-base); }
+    .callout-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--color-black-base);
+    }
+    .callout-card h3 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--color-primary-black);
+    }
+    .callout-card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--color-black-400);
+    }
+
+    .partner-band {
+      padding: 0 0 48px;
+      background: var(--color-white);
+    }
+    .partner-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+    .partner-card {
+      height: 86px;
+      border-radius: 16px;
+      background: var(--color-grey-200);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--color-black-base);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .footer-dark {
+      background: var(--color-black-base);
+      color: var(--color-white);
+      padding: 52px 0 36px;
+    }
+    .footer-top-cols {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr 1fr;
+      gap: 32px;
+      padding-bottom: 36px;
+      border-bottom: 1px solid var(--color-element-level-2);
+    }
+    .footer-meta-p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--color-black-300);
+      line-height: 1.7;
+    }
+    .footer-col-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14px;
+    }
+    .footer-col-list a {
+      text-decoration: none;
+      color: var(--color-white);
+    }
+    .footer-col-list a:hover { color: var(--color-primary-yellow); }
+    .footer-legal-row {
+      padding-top: 22px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--color-black-300);
+      line-height: 1.65;
+    }
+
+    /* ============================================================
+       Responsive Breakpoints (Desktop 1440 / Tablet 960 / Mobile 390)
+       ============================================================ */
+    @media (max-width: 980px) {
+      .header-inner { padding: 12px 20px; }
+      .header-pill-link { display: none; }
+      .sheet-top-grid { grid-template-columns: 1fr; }
+      .sheet-pillars-grid { grid-template-columns: repeat(2, 1fr); }
+      .news-3col { grid-template-columns: 1fr; gap: 20px; }
+      .news-col + .news-col { border-left: 0; border-top: 1px solid var(--color-primary-yellow); padding-top: 24px; }
+      .explainer-2x2 { grid-template-columns: 1fr; }
+      .explainer-tile { border-right: 0; }
+      .callout-grid, .partner-grid, .grey-strip-grid, .footer-top-cols { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 640px) {
+      .site-header { position: relative; }
+      html { scroll-padding-top: 16px; }
+      section[id], article[id], div[id] { scroll-margin-top: 16px; }
+      .header-inner { flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
+      .pill-search { order: 3; width: 100%; max-width: none; flex: 1 0 100%; height: 44px; }
+      .hero-band { padding: 64px 16px 72px; }
+      .hero-h1 { font-size: 36px; }
+      .hero-search { height: 50px; flex: none; width: 100%; }
+      .hero-search button { padding: 0 20px; }
+      .section-title { font-size: 28px; }
+      .dark-banner-big { font-size: 28px; }
+      .explore-grid { grid-template-columns: repeat(2, 1fr); }
+      .sheet-pillars-grid { grid-template-columns: 1fr; }
+      .sheet-meta-cols { grid-template-columns: 1fr; }
+      .assessment-sheet { padding: 20px 16px; }
+      .receipt-meta-grid, .crypto-box { padding: 14px 16px; }
+      .receipt-table th, .receipt-table td { padding: 10px 14px; }
+      .explainer-tile { padding: 42px 20px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Band 1: Sticky White Header -->
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-link" href="#top" aria-label="红岩实测 RedCrag 首页">
+        <img class="brand-logo-img" src="assets/redcrag-icon-transparent.png" alt="红岩实测 RedCrag" width="44" height="44">
+        <span class="brand-text">
+          <span class="brand-title">RedCrag</span>
+          <span class="brand-sub">红岩实测 · 让开源使用更安全</span>
+        </span>
+      </a>
+
+      <form class="pill-search" id="header-search-form" role="search">
+        <span class="pill-search-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+        </span>
+        <input id="header-search-input" type="search" placeholder="搜索你正在用的 GitHub 项目、CLI、AI Agent" aria-label="顶部搜索已实测项目">
+        <button type="submit">搜索</button>
+      </form>
+
+      <div class="header-actions">
+        <a class="header-pill-link" href="#private-demo">团队私有交付单</a>
+        <button class="hamburger-btn" id="btn-open-drawer" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="nav-drawer">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Dark Right Slide-Over Menu Drawer -->
+  <div class="nav-drawer-backdrop" id="nav-drawer-backdrop"></div>
+  <nav class="nav-drawer" id="nav-drawer" aria-label="红岩实测导航抽屉">
+    <div>
+      <div class="drawer-top">
+        <span style="display:inline-flex;align-items:center;gap:10px;">
+          <img class="brand-logo-img" src="assets/redcrag-icon-transparent.png" alt="红岩实测 RedCrag" width="28" height="28">
+          <strong style="font-size:18px;color:#ffdc00;">红岩实测 RedCrag</strong>
+        </span>
+        <button class="drawer-close" id="btn-close-drawer" type="button" aria-label="关闭菜单">&times;</button>
+      </div>
+      <ul class="drawer-list">
+        <li><a href="#ratings-showcase" class="drawer-link">最新项目安全实测 <span>&rarr;</span></a></li>
+        <li><a href="#how-stars-work" class="drawer-link">怎么看红岩的五颗星？ <span>&rarr;</span></a></li>
+        <li><a href="#explore-scenarios" class="drawer-link">安装前最该查哪几件事？ <span>&rarr;</span></a></li>
+        <li><a href="#maintainer-cli" class="drawer-link">装前或提交前 10 秒自查 (rc preflight) <span>&rarr;</span></a></li>
+        <li><a href="#private-demo" class="drawer-link">团队 Ed25519 私有交付单 <span>&rarr;</span></a></li>
+        <li><a href="#about-redcrag" class="drawer-link">关于红岩实测 <span>&rarr;</span></a></li>
+      </ul>
+      <ul class="drawer-sublist">
+        <li><a href="https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md" target="_blank" rel="noopener noreferrer">Protocol v1.1 公开评分协议</a></li>
+        <li><a href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">免费申请仓库独立复核</a></li>
+        <li><a href="https://x.com/RedCrag_ZB" target="_blank" rel="noopener noreferrer">X 实测连载 @RedCrag_ZB</a></li>
+        <li><a href="https://github.com/joy7758/redcrag" target="_blank" rel="noopener noreferrer">GitHub 开源主仓 joy7758/redcrag</a></li>
+      </ul>
+    </div>
+    <p style="font-size:12px;color:#babcc8;margin:24px 0 0;">本地预检工具遵循 Apache-2.0 开源协议，严格本地只读零外传。</p>
+  </nav>
+
+  <main id="top">
+    <!-- Band 2: Full-Bleed Dark Hero -->
+    <section class="hero-band">
+      <div class="hero-grid-overlay" aria-hidden="true"></div>
+      <div class="hero-chevron-deco" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <h1 class="hero-h1">你使用的开源项目安全吗？</h1>
+        <p class="hero-sub">红岩实测 RedCrag · 帮开发者、团队与企业在安装 GitHub 开源与 AI 工具前，先看清真实测试、默认外传与安装链风险</p>
+        <form class="pill-search hero-search" id="hero-search-form" role="search">
+          <span class="pill-search-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+          </span>
+          <input id="hero-search-input" type="search" placeholder="搜索你正在用或准备安装的 GitHub 仓库名、CLI、AI Agent 或 commit SHA" aria-label="主搜索已实测开源项目">
+          <button type="submit">搜索</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Band 3: "按项目生态筛选" Brand/Ecosystem Strip -->
+    <section class="brand-strip-band" aria-label="按项目生态筛选">
+      <div class="container">
+        <div class="brand-strip-row">
+          <h2 class="brand-strip-label">按项目生态筛选</h2>
+          <div class="brand-tiles" id="ecosystem-tiles">
+            <button type="button" class="brand-tile is-active" data-filter="all">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span>全部档案</span>
+            </button>
+            <button type="button" class="brand-tile" data-filter="ai_agent">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="7" width="16" height="12" rx="3"/><circle cx="9.5" cy="13" r="1.2"/><circle cx="14.5" cy="13" r="1.2"/><line x1="12" y1="3" x2="12" y2="7"/></svg>
+              <span>AI Agent</span>
+            </button>
+            <button type="button" class="brand-tile" data-filter="cli">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 10 10 12.5 7 15"/><line x1="12" y1="15" x2="16" y2="15"/></svg>
+              <span>CLI 工具</span>
+            </button>
+            <button type="button" class="brand-tile" data-filter="independent_audit">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+              <span>独立抽检</span>
+            </button>
+            <button type="button" class="brand-tile" data-filter="self_control">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9.8C7.5 20.5 4 17 4 12V7l8-4z"/></svg>
+              <span>自控样板</span>
+            </button>
+            <button type="button" class="brand-tile" data-filter="scoped_unrated">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16.5" r="0.8"/></svg>
+              <span>仅 Scoped</span>
+            </button>
+          </div>
+          <a class="btn-yellow" href="#ratings-showcase" id="btn-view-all-ratings">查看全部</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 4: Latest Project Safety Ratings + Interactive Detail Assessment Sheet -->
+    <section class="ratings-section chevron-canvas" id="ratings-showcase">
+      <div class="container">
+        <h2 class="section-title">最新项目安全实测</h2>
+        <p class="section-lead">红岩五颗星与四维安全实测表，帮你在使用或引入 GitHub 开源与 AI 项目前快速对比风险。只展示已核实 commit 的真实源码记录，四项全测才按木桶最差项亮 1–5 星。</p>
+        <p class="ratings-status-line" id="ratings-count-label">正在加载已核实档案...</p>
+
+        <div class="ratings-cards-row" id="ratings-cards-row"></div>
+
+        <!-- Detailed Assessment Panel -->
+        <div class="assessment-sheet" id="assessment-sheet" aria-live="polite"></div>
+
+        <div class="section-cta-center">
+          <a class="btn-yellow" href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">提名你想测的 GitHub 项目</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 5: Full-Bleed Dark "Next release" Highlight Banner -->
+    <section class="dark-banner" aria-label="下一批公域实测发布计划">
+      <div class="dark-banner-chevron" aria-hidden="true"></div>
+      <div class="dark-banner-inner">
+        <h2>下一批公域实测：</h2>
+        <div class="dark-banner-big">Profile A · 开源 CLI 与 AI Agent 全四维首榜</div>
+        <p>坚持宁缺毋滥原则，每周人工独立复核上限 5 个项目。待 <code style="background:#36343d;color:#ffdc00;padding:2px 6px;border-radius:4px;">v1.1.0</code> 打标签并完成隔离环境实跑后，首批 4/4 全维星级档案将按 commit SHA 归档发布。</p>
+        <a class="btn-yellow" href="https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md" target="_blank" rel="noopener noreferrer">查看公开实测协议</a>
+      </div>
+    </section>
+
+    <!-- Band 6: "Explore ratings for ..." 3x2 Icon Grid -->
+    <section class="explore-section" id="explore-scenarios">
+      <div class="container">
+        <h2 class="section-title">安装前最该查哪几件事？</h2>
+        <div class="explore-grid" id="explore-grid">
+          <button type="button" class="explore-tile is-active" data-topic="ship_truth">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span class="explore-tile-title">01 测试与交付真伪</span>
+          </button>
+          <button type="button" class="explore-tile" data-topic="claim_vs_code">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            <span class="explore-tile-title">02 宣传与源码对账</span>
+          </button>
+          <button type="button" class="explore-tile" data-topic="outbound_default">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
+            <span class="explore-tile-title">03 默认外传与开关</span>
+          </button>
+          <button type="button" class="explore-tile" data-topic="secrets_and_install">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span class="explore-tile-title">04 密钥与安装链</span>
+          </button>
+          <button type="button" class="explore-tile" data-topic="private_delivery">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9.8C7.5 20.5 4 17 4 12V7l8-4z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span class="explore-tile-title">团队私有交付单</span>
+          </button>
+          <button type="button" class="explore-tile" data-topic="freshness">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+            <span class="explore-tile-title">零宽限期保鲜</span>
+          </button>
+        </div>
+
+        <div class="explore-detail-box" id="explore-detail-box">
+          <strong>01 测试与交付真伪（Ship Truth）：</strong>查明是否存在 <code class="mono-inline">skip</code>、<code class="mono-inline">-u</code> 快照逃避、<code class="mono-inline">continue-on-error: true</code> 假绿灯或用 <code class="mono-inline">|| true</code> 掩盖失败测试；官方星级必须经干净环境独立实跑通过。
+        </div>
+
+        <div class="section-cta-center" style="margin-top:0;">
+          <a class="btn-yellow" href="#maintainer-cli">装前先用 CLI 自查目标仓库</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 7: Dark "Are you a maintainer or evaluator?" Banner + Maintainer CLI Box -->
+    <section class="dark-banner" aria-label="使用者装前自扫与开源作者接入说明">
+      <div class="dark-banner-chevron" aria-hidden="true"></div>
+      <div class="dark-banner-inner">
+        <h2>你是开源项目作者或维护者吗？</h2>
+        <p>或者你想在安装前自己先扫一遍目标仓库？先跑 10 秒本机只读命令 <code style="background:#36343d;color:#ffdc00;padding:2px 8px;border-radius:4px;">rc preflight</code>，不执行任何仓库代码，修干净即可免费申请官方独立建档。</p>
+        <a class="btn-yellow" href="#maintainer-cli">查看只读自查命令</a>
+      </div>
+    </section>
+
+    <section class="cli-band" id="maintainer-cli">
+      <div class="container">
+        <div class="cli-box">
+          <div class="cli-bar">
+            <div class="cli-tabs" role="tablist" aria-label="系统命令切换">
+              <button class="cli-tab" id="tab-unix" role="tab" aria-selected="true" type="button">macOS / Linux</button>
+              <button class="cli-tab" id="tab-win" role="tab" aria-selected="false" type="button">Windows (PowerShell)</button>
+            </div>
+            <button class="cli-copy-btn" id="btn-copy-cmd" type="button">复制命令</button>
+          </div>
+          <div class="cli-note" id="install-note"></div>
+          <pre class="cli-pre" id="panel-install" role="tabpanel"><code id="install-code"></code></pre>
+        </div>
+        <div class="cli-honest-foot">
+          <span>边界声明：<code class="mono-inline">rc preflight</code> 全程只读静态扫描、不执行被测仓库任何代码，且绝不在本机签发官方星级（<code class="mono-inline">official_rating_issued: false</code>）。</span>
+          <a class="btn-outline" href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">提交 GitHub 认证申请</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 8: "Latest news" 3-Column Editorial & Transparency Strip -->
+    <section class="news-section" aria-label="最新实测动态与透明台账">
+      <div class="container">
+        <h2 class="section-title">最新实测动态与透明台账</h2>
+        <div class="news-3col">
+          <article class="news-col">
+            <div>
+              <div class="news-kicker">INDEPENDENT AUDIT</div>
+              <h3 class="news-title">browser-use @ 456ff15 遥测路径独立复现完成，如实标记为 Scoped Check</h3>
+              <div class="news-date">2026-11-29 · 仅核查默认外传与 README 第 183 行</div>
+            </div>
+            <a class="btn-outline" href="#ratings-showcase">查看档案明细</a>
+          </article>
+
+          <article class="news-col">
+            <div>
+              <div class="news-kicker">PROTOCOL v1.1</div>
+              <h3 class="news-title">方案 A 正式启用：4/4 维度全测才亮星，绝不发半吊子暂定星</h3>
+              <div class="news-date">2026-11-29 · 零宽限期变灰 + 24 小时撤销 SLA</div>
+            </div>
+            <a class="btn-outline" href="https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md" target="_blank" rel="noopener noreferrer">阅读协议条款</a>
+          </article>
+
+          <article class="news-col">
+            <div>
+              <div class="news-kicker">TRANSPARENCY LEDGER</div>
+              <h3 class="news-title">月度真实分母公示：独立抽检 1 · 外部申请 0 · 私下整改 0 · 官方发星 0</h3>
+              <div class="news-date">2026-11-29 · 取消互宣交换 · 关联仓强制显式披露</div>
+            </div>
+            <a class="btn-outline" href="#how-stars-work">了解评宣脱钩</a>
+          </article>
+        </div>
+
+        <div class="section-cta-center">
+          <a class="btn-yellow" href="https://x.com/RedCrag_ZB" target="_blank" rel="noopener noreferrer">前往 @RedCrag_ZB 看连载</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 9: 2x2 Chevron Explainer Grid -->
+    <section class="explainer-2x2" id="how-stars-work" aria-label="红岩实测规则详解">
+      <div class="explainer-tile" id="example-5star-demo">
+        <h3>怎么看红岩的五颗星？</h3>
+        <p>单维只有五种真状态：<code class="mono-inline">GOOD</code> 绿、<code class="mono-inline">ADEQUATE</code> 黄、<code class="mono-inline">MARGINAL</code> 橙、<code class="mono-inline">POOR</code> 红、<code class="mono-inline">NOT TESTED</code> 灰。必须四项适用维度全测完才按木桶最差项给 5★–1★（<code class="mono-inline">example-5star-demo</code> 示例规则）；任意一格为灰直接输出未评级 <code class="mono-inline">Scoped Check</code>。</p>
+      </div>
+      <div class="explainer-tile" id="example-stale">
+        <h3>为什么徽章零宽限期？</h3>
+        <p id="example-revoked">绝不印刷光秃秃的五角星。每枚 SVG 徽章强印 <code class="mono-inline">@ 短SHA · YYYY-MM</code> 并直链原档案。正式上线动态托管后，一旦主分支 <code class="mono-inline">HEAD</code> 前移、发新版本或修改安装/密钥路径，徽章立即变灰（<code class="mono-inline">Stale</code>，示例 <code class="mono-inline">example-stale</code>），投毒或易主 24 小时内撤章（<code class="mono-inline">Revoked</code>，示例 <code class="mono-inline">example-revoked</code>）。</p>
+      </div>
+      <div class="explainer-tile">
+        <h3>红岩怎么隔离实测？</h3>
+        <p><code class="mono-inline">rc preflight</code> 只做静态只读核查并禁用恶意 Git 钩子；官方建档必须在物理隔离沙箱中核验。<code class="mono-inline">can_self_approve = false</code>：红岩自有仓库与关联项目一律显式标出，严禁自我发星。</p>
+      </div>
+      <div class="explainer-tile">
+        <h3>前 90 天唯一商业重心</h3>
+        <p>开源与公域建档永久免费，前 90 天明确砍掉加急费，也不卖开源徽章。唯一商业产品是面向 5–50 人软件外包与交付团队的「私有仓库隔离验货与 Ed25519 防伪交付单」。</p>
+      </div>
+    </section>
+
+    <!-- Band 10: Live Ed25519 Private Delivery Receipt Lab -->
+    <section class="receipt-section" id="private-demo">
+      <div class="container">
+        <h2 class="section-title">私有交付单 · Ed25519 离线防伪验签实验室</h2>
+        <p class="section-lead">这是 5–50 人软件交付团队发给甲方的可验证交活凭据。下面直接在你的浏览器里运行纯 JS <code class="mono-inline">SHA-256 + RFC 8032 Ed25519</code> 校验：点“模拟黑心改单”，亲眼看公章如何当场抓出篡改。</p>
+
+        <div class="demo-toolbar">
+          <div id="demo-status-hint" style="font-size:14px;color:var(--color-black-500);">当前状态：正在校验原件...</div>
+          <div class="demo-actions">
+            <button type="button" class="btn-tamper" id="btn-tamper">模拟黑心改单（把未通过偷改成通过）</button>
+            <button type="button" class="btn-restore" id="btn-restore" disabled>恢复正版原件</button>
+          </div>
+        </div>
+
+        <article class="receipt-card" id="receipt-card">
+          <div class="verify-banner is-valid" id="verify-banner">
+            <div>
+              <div class="verify-badge-text" id="verify-badge-text">防伪公章验证有效</div>
+              <div class="verify-sub" id="verify-sub"></div>
+            </div>
+            <span class="verdict-pill is-block" id="receipt-verdict-pill">拦截未通过</span>
+          </div>
+
+          <div class="receipt-meta-grid" id="receipt-meta"></div>
+
+          <div class="receipt-table-wrap">
+            <table class="receipt-table">
+              <thead>
+                <tr>
+                  <th style="width:28%;">交活检查关卡</th>
+                  <th style="width:18%;">本单状态</th>
+                  <th>事实核查明细</th>
+                </tr>
+              </thead>
+              <tbody id="receipt-items-body"></tbody>
+            </table>
+          </div>
+
+          <div class="crypto-box">
+            <div class="crypto-row">
+              <span class="crypto-k">钉扎独立公证公钥 (Pub)</span>
+              <span class="crypto-val" id="crypto-pub"></span>
+            </div>
+            <div class="crypto-row">
+              <span class="crypto-k">签名锁定摘要 (Signed SHA-256)</span>
+              <span class="crypto-val" id="crypto-signed-hash"></span>
+            </div>
+            <div class="crypto-row">
+              <span class="crypto-k">当前浏览器重算摘要</span>
+              <span class="crypto-val" id="crypto-live-hash"></span>
+            </div>
+            <div class="crypto-row">
+              <span class="crypto-k">Ed25519 离线验签结果</span>
+              <span class="crypto-val" id="crypto-sig-result"></span>
+            </div>
+          </div>
+
+          <details class="raw-json-details">
+            <summary style="cursor:pointer;font-weight:700;color:var(--color-black-base);">展开查看本次验算的验货单原始 JSON 数据</summary>
+            <pre class="raw-json-pre" id="raw-json-pre"></pre>
+          </details>
+        </article>
+      </div>
+    </section>
+
+    <!-- Band 11: About RedCrag -->
+    <section class="about-band" id="about-redcrag">
+      <div class="container">
+        <h2 class="section-title" style="margin-bottom:0;">关于红岩实测</h2>
+        <div class="about-underline"></div>
+        <p class="about-copy">红岩实测（RedCrag）独立测试 GitHub 开源项目与 AI 工具的真实安全性与交付诚实度：帮助每一个准备下载、部署或引入开源代码的个人与团队，在运行前 5 秒看懂风险边界。</p>
+        <a class="btn-outline" href="https://github.com/joy7758/redcrag" target="_blank" rel="noopener noreferrer">进入 GitHub 开源主仓</a>
+      </div>
+    </section>
+
+    <!-- Band 12: 3-Column Grey Feature Strip -->
+    <section class="grey-strip" aria-label="核心场景直达">
+      <div class="container">
+        <div class="grey-strip-grid">
+          <a href="#ratings-showcase">开源仓库安全实测</a>
+          <a href="#explore-scenarios">默认外传与隐私开关</a>
+          <a href="#private-demo">团队私有代码验货单</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Band 13: 3-Tier Footer -->
+  <footer>
+    <section class="footer-callout-band">
+      <div class="container">
+        <div class="callout-grid">
+          <a class="callout-card" href="https://x.com/RedCrag_ZB" target="_blank" rel="noopener noreferrer">
+            <div class="callout-card-top">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h16v12H5.17L4 17.17V4z"/><line x1="8" y1="9" x2="16" y2="9"/></svg>
+              <span>&rsaquo;</span>
+            </div>
+            <h3>关注最新安全实测</h3>
+            <p>在 X (@RedCrag_ZB) 第一时间看热门开源项目的源码实证</p>
+          </a>
+          <a class="callout-card" href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">
+            <div class="callout-card-top">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4"/><circle cx="12" cy="17" r="0.8"/></svg>
+              <span>&rsaquo;</span>
+            </div>
+            <h3>提名你想测的项目</h3>
+            <p>准备安装某个 GitHub 仓库前想先查底细？免费提交复核申请</p>
+          </a>
+          <a class="callout-card" href="#private-demo">
+            <div class="callout-card-top">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9.8C7.5 20.5 4 17 4 12V7l8-4z"/></svg>
+              <span>&rsaquo;</span>
+            </div>
+            <h3>申请团队私有交付单</h3>
+            <p>面向 5–50 人外包与高敏交付团队的防伪验收方案</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="partner-band">
+      <div class="container">
+        <div class="partner-grid">
+          <a class="partner-card" href="#ratings-showcase">
+            <img class="brand-logo-img" src="assets/redcrag-icon-transparent.png" alt="红岩实测 RedCrag" width="28" height="28">
+            <span>RedCrag Rated · 公域星级榜</span>
+          </a>
+          <a class="partner-card" href="#maintainer-cli">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#16b364" stroke-width="2.2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>rc preflight · 只读自测</span>
+          </a>
+          <a class="partner-card" href="#private-demo">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#15151b" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>RedCrag Notary · 私有防伪章</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="footer-dark">
+      <div class="container">
+        <div class="footer-top-cols">
+          <div>
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+              <img class="brand-logo-img" src="assets/redcrag-icon-transparent.png" alt="红岩实测 RedCrag" width="40" height="40">
+              <strong style="font-size:20px;color:#fff;">RedCrag 红岩实测</strong>
+            </div>
+            <p class="footer-meta-p">
+              GitHub 主仓：<code style="color:#ffdc00;font-family:var(--font-mono);">joy7758/redcrag</code><br>
+              命令行程序：<code style="color:#ffdc00;font-family:var(--font-mono);">redcrag / rc v1.1.0</code><br>
+              协议基准：<code style="color:#ffdc00;font-family:var(--font-mono);">redcrag-protocol/1.1</code>
+            </p>
+          </div>
+
+          <ul class="footer-col-list">
+            <li><a href="#ratings-showcase">最新项目安全实测</a></li>
+            <li><a href="#how-stars-work">方案 A 亮星与零宽限期</a></li>
+            <li><a href="#maintainer-cli">本机只读 preflight 接入</a></li>
+            <li><a href="#private-demo">私有交付单 Ed25519 验签</a></li>
+          </ul>
+
+          <ul class="footer-col-list">
+            <li><a href="https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md" target="_blank" rel="noopener noreferrer">Protocol v1.1 规范</a></li>
+            <li><a href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">提交仓库复核表单</a></li>
+            <li><a href="https://github.com/joy7758/redcrag/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0 开源许可</a></li>
+            <li><a href="https://x.com/RedCrag_ZB" target="_blank" rel="noopener noreferrer">X (@RedCrag_ZB)</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-legal-row">
+          <span>Copyright &copy; 2026 红岩实测 RedCrag · Apache-2.0 Open CLI (<code style="color:#ffdc00;font-family:var(--font-mono);">v1.1.0</code>)</span>
+          <span>实测结论仅绑定标明 <code style="color:#ffdc00;font-family:var(--font-mono);">commit SHA</code> 的核查范围 · can_self_approve = false · 公开实测主页</span>
+        </div>
+      </div>
+    </section>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================
+      // 0. Slide-Over Drawer Controls
+      // =========================================================
+      var drawer = document.getElementById('nav-drawer');
+      var backdrop = document.getElementById('nav-drawer-backdrop');
+      var btnOpenDrawer = document.getElementById('btn-open-drawer');
+      var btnCloseDrawer = document.getElementById('btn-close-drawer');
+
+      function setDrawerOpen(open) {
+        drawer.classList.toggle('is-open', open);
+        backdrop.classList.toggle('is-open', open);
+        btnOpenDrawer.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      btnOpenDrawer.addEventListener('click', function () { setDrawerOpen(true); });
+      btnCloseDrawer.addEventListener('click', function () { setDrawerOpen(false); });
+      backdrop.addEventListener('click', function () { setDrawerOpen(false); });
+      document.querySelectorAll('.drawer-link').forEach(function (a) {
+        a.addEventListener('click', function () { setDrawerOpen(false); });
+      });
+
+      // =========================================================
+      // 1. Honest Public Ratings Data + Cards + Detail Sheet
+      // =========================================================
+      var RATINGS_DATA = [
+        {
+          id: 'browser-use-456ff15',
+          repo: 'browser-use/browser-use',
+          org_label: 'browser-use',
+          repo_url: 'https://github.com/browser-use/browser-use',
+          ecosystem: 'ai_agent',
+          profile: 'profile_a',
+          profile_label: 'Profile A · AI Agent / Python',
+          track: 'independent_audit',
+          track_label: '独立抽检 · 无隐藏权',
+          relationship_disclosed: false,
+          rating_mode: 'scoped_unrated',
+          stars: null,
+          commit_short: '456ff15',
+          tested_month: '2026-11',
+          stars_meta: '122k GitHub stars',
+          headline: '默认上报访问网址，待发队列未空退出时尝试拉起后台独立进程，源码未匹配 DO_NOT_TRACK',
+          badge_left: 'RedCrag Checked',
+          badge_right: 'Scoped @ 456ff15 · 2026-11',
+          freshness: 'commit-pinned · 正式上线动态托管后 HEAD 移动即切换为 Stale',
+          dims: [
+            { id: '01 Ship Truth', key: 'ship_truth', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '本次仅抽检遥测路径，未跑全仓测试' },
+            { id: '02 Claim vs Code', key: 'claim_vs_code', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '仅核对 README:183 披露，未全量核验声明' },
+            { id: '03 Outbound Default', key: 'outbound_default', state: 'POOR', tag: 'POOR', short: '默认报网址 + 退出拉起独立发包进程' },
+            { id: '04 Secrets & Install', key: 'secrets_and_install', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '未完成全仓与安装链扫描' }
+          ],
+          evidence_links: [
+            { label: 'ANONYMIZED_TELEMETRY 默认 "true" (config.py#L49-L51)', url: 'https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/config.py#L49-L51' },
+            { label: '_at_exit 与 start_new_session=True 独立进程分支 (service.py#L572-L622)', url: 'https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L572-L622' },
+            { label: 'README 第 183 行披露与关闭开关说明 (README.md#L183)', url: 'https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/README.md#L183' }
+          ],
+          fair_note: '公平说明：维护者在 README 第 183 行公开写了匿名遥测及 ANONYMIZED_TELEMETRY=false 关闭方法；拉起独立子进程发生在待发事件未清空时的退出钩子分支。按方案 A 铁律，未测满四维一律显示为 Scoped Check（未评级），不发半吊子星级。'
+        },
+        {
+          id: 'redcrag-self-control-v110',
+          repo: 'joy7758/redcrag',
+          org_label: 'joy7758 (self)',
+          repo_url: 'https://github.com/joy7758/redcrag',
+          ecosystem: 'cli',
+          profile: 'profile_a',
+          profile_label: 'Profile A · Go CLI',
+          track: 'self_control',
+          track_label: '自控样板 · 已披露关联',
+          relationship_disclosed: true,
+          rating_mode: 'scoped_unrated',
+          stars: null,
+          commit_short: 'PENDING_TAG',
+          tested_month: '2026-11',
+          stars_meta: '自有样板仓',
+          headline: '红岩实测自有 CLI 样板仓：四维结构对照演示，严格禁止给自己签发官方星级',
+          badge_left: 'RedCrag Checked',
+          badge_right: 'Pending Tag · Self-Control',
+          freshness: 'can_self_approve=false · 待打 v1.1.0 tag 后交独立复核',
+          dims: [
+            { id: '01 Ship Truth', key: 'ship_truth', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '本地 go test -race 通过，待 tag 后独立复核' },
+            { id: '02 Claim vs Code', key: 'claim_vs_code', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '本地 preflight 对账通过，待独立复核' },
+            { id: '03 Outbound Default', key: 'outbound_default', state: 'NOT_TESTED', tag: 'NOT TESTED', short: '本地扫描零外传，待隔离抓包复核' },
+            { id: '04 Secrets & Install', key: 'secrets_and_install', state: 'NOT_TESTED', tag: 'NOT TESTED', short: 'self-audit 零告警，待独立建档' }
+          ],
+          evidence_links: [
+            { label: 'RedCrag Rating Protocol v1.1 (GitHub)', url: 'https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md' }
+          ],
+          fair_note: '关联关系披露：joy7758/redcrag 为红岩实测自有主仓，依据 can_self_approve = false 原则严禁给自己亮官方星级，本卡仅作为四维安全网格与零宽限期变灰规范的前台样板演示。'
+        }
+      ];
+
+      var headerInput = document.getElementById('header-search-input');
+      var heroInput = document.getElementById('hero-search-input');
+      var headerForm = document.getElementById('header-search-form');
+      var heroForm = document.getElementById('hero-search-form');
+      var ecoTiles = document.querySelectorAll('#ecosystem-tiles .brand-tile');
+      var cardsRow = document.getElementById('ratings-cards-row');
+      var countLabel = document.getElementById('ratings-count-label');
+      var sheetEl = document.getElementById('assessment-sheet');
+
+      var activeFilter = 'all';
+      var selectedRecordId = RATINGS_DATA[0].id;
+
+      function pillarIconSvg(key) {
+        if (key === 'ship_truth') {
+          return '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
+        }
+        if (key === 'claim_vs_code') {
+          return '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+        }
+        if (key === 'outbound_default') {
+          return '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>';
+        }
+        return '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+      }
+
+      function syncSearchInputs(val) {
+        if (headerInput.value !== val) headerInput.value = val;
+        if (heroInput.value !== val) heroInput.value = val;
+      }
+
+      function buildStarPill(rec) {
+        var pill = document.createElement('div');
+        pill.className = 'rating-pill';
+        var sha = document.createElement('span');
+        sha.className = 'rating-pill-sha';
+        sha.textContent = rec.commit_short === 'PENDING_TAG' ? 'PENDING' : '@' + rec.commit_short;
+        pill.appendChild(sha);
+
+        var verdict = document.createElement('span');
+        verdict.className = 'rating-pill-verdict';
+        if (rec.rating_mode === 'rated' && typeof rec.stars === 'number') {
+          var st = document.createElement('span');
+          st.className = 'rating-pill-stars';
+          st.textContent = '★'.repeat(rec.stars) + '☆'.repeat(5 - rec.stars);
+          verdict.appendChild(st);
+        } else {
+          var sc = document.createElement('span');
+          sc.className = 'rating-pill-scoped';
+          sc.textContent = rec.track === 'self_control' ? '自控样板 · 不发官星' : 'SCOPED · 未评级';
+          verdict.appendChild(sc);
+        }
+        pill.appendChild(verdict);
+        return pill;
+      }
+
+      function renderAssessmentSheet(rec) {
+        sheetEl.innerHTML = '';
+        if (!rec) {
+          sheetEl.style.display = 'none';
+          return;
+        }
+        sheetEl.style.display = 'block';
+
+        var topGrid = document.createElement('div');
+        topGrid.className = 'sheet-top-grid';
+
+        var leftCol = document.createElement('div');
+        var headingWrap = document.createElement('div');
+        headingWrap.className = 'sheet-repo-heading';
+        var h3 = document.createElement('h3');
+        h3.textContent = rec.repo;
+        headingWrap.appendChild(h3);
+        leftCol.appendChild(headingWrap);
+
+        var pillRow = document.createElement('div');
+        pillRow.className = 'sheet-pill-row';
+        pillRow.appendChild(buildStarPill(rec));
+        var stdPill = document.createElement('span');
+        stdPill.className = 'sheet-standard-pill';
+        stdPill.textContent = rec.track_label;
+        pillRow.appendChild(stdPill);
+        leftCol.appendChild(pillRow);
+
+        var vLabel = document.createElement('div');
+        vLabel.className = 'sheet-verdict-label';
+        vLabel.textContent = 'VERDICT';
+        leftCol.appendChild(vLabel);
+
+        var vText = document.createElement('p');
+        vText.className = 'sheet-verdict-text';
+        vText.textContent = rec.headline;
+        leftCol.appendChild(vText);
+
+        var ctaRow = document.createElement('div');
+        ctaRow.className = 'sheet-cta-row';
+        var repoBtn = document.createElement('a');
+        repoBtn.className = 'btn-outline';
+        repoBtn.href = rec.repo_url;
+        repoBtn.target = '_blank';
+        repoBtn.rel = 'noopener noreferrer';
+        repoBtn.textContent = '打开 GitHub 原仓库';
+        ctaRow.appendChild(repoBtn);
+
+        var protoBtn = document.createElement('a');
+        protoBtn.className = 'btn-outline';
+        protoBtn.href = 'https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md';
+        protoBtn.target = '_blank';
+        protoBtn.rel = 'noopener noreferrer';
+        protoBtn.textContent = '对照 Protocol v1.1 条款';
+        ctaRow.appendChild(protoBtn);
+        leftCol.appendChild(ctaRow);
+
+        var metaCols = document.createElement('div');
+        metaCols.className = 'sheet-meta-cols';
+        [
+          ['Tested Commit', rec.commit_short + ' · ' + rec.tested_month],
+          ['Test Profile', rec.profile_label],
+          ['Freshness Policy', rec.freshness]
+        ].forEach(function (pair) {
+          var m = document.createElement('div');
+          var k = document.createElement('div');
+          k.className = 'sheet-meta-k';
+          k.textContent = pair[0];
+          var v = document.createElement('div');
+          v.className = 'sheet-meta-v';
+          v.textContent = pair[1];
+          m.appendChild(k);
+          m.appendChild(v);
+          metaCols.appendChild(m);
+        });
+        leftCol.appendChild(metaCols);
+
+        var rightCol = document.createElement('div');
+        rightCol.className = 'sheet-evidence-panel';
+        var evTitle = document.createElement('h4');
+        evTitle.className = 'sheet-evidence-title';
+        evTitle.textContent = '精确源码直链证据 & 公平说明';
+        rightCol.appendChild(evTitle);
+
+        var ul = document.createElement('ul');
+        ul.className = 'sheet-evidence-links';
+        rec.evidence_links.forEach(function (ev) {
+          var li = document.createElement('li');
+          var a = document.createElement('a');
+          a.href = ev.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = ev.label;
+          li.appendChild(a);
+          ul.appendChild(li);
+        });
+        rightCol.appendChild(ul);
+
+        var fair = document.createElement('p');
+        fair.className = 'sheet-fair-note';
+        fair.textContent = rec.fair_note;
+        rightCol.appendChild(fair);
+
+        var chip = document.createElement('div');
+        chip.className = 'badge-chip-preview';
+        var cL = document.createElement('span');
+        cL.className = 'badge-chip-left';
+        cL.textContent = rec.badge_left;
+        var cR = document.createElement('span');
+        cR.className = 'badge-chip-right';
+        cR.textContent = rec.badge_right;
+        chip.appendChild(cL);
+        chip.appendChild(cR);
+        rightCol.appendChild(chip);
+
+        topGrid.appendChild(leftCol);
+        topGrid.appendChild(rightCol);
+        sheetEl.appendChild(topGrid);
+
+        var pillarsGrid = document.createElement('div');
+        pillarsGrid.className = 'sheet-pillars-grid';
+        rec.dims.forEach(function (dim) {
+          var pCard = document.createElement('div');
+          pCard.className = 'pillar-gauge-card';
+
+          var iconBox = document.createElement('div');
+          iconBox.className = 'pillar-circle-icon';
+          iconBox.innerHTML = pillarIconSvg(dim.key);
+          pCard.appendChild(iconBox);
+
+          var pName = document.createElement('div');
+          pName.className = 'pillar-gauge-name';
+          pName.textContent = dim.id;
+          pCard.appendChild(pName);
+
+          var pPill = document.createElement('span');
+          pPill.className = 'rig-state-dot state-' + dim.state;
+          pPill.textContent = dim.tag;
+          pCard.appendChild(pPill);
+
+          var pShort = document.createElement('div');
+          pShort.className = 'pillar-gauge-short';
+          pShort.textContent = dim.short;
+          pCard.appendChild(pShort);
+
+          pillarsGrid.appendChild(pCard);
+        });
+        sheetEl.appendChild(pillarsGrid);
+      }
+
+      function renderRatings() {
+        var query = String(heroInput.value || headerInput.value || '').trim().toLowerCase();
+        var filtered = RATINGS_DATA.filter(function (rec) {
+          if (activeFilter === 'ai_agent' && rec.ecosystem !== 'ai_agent') return false;
+          if (activeFilter === 'cli' && rec.ecosystem !== 'cli') return false;
+          if (activeFilter === 'independent_audit' && rec.track !== 'independent_audit') return false;
+          if (activeFilter === 'self_control' && rec.track !== 'self_control') return false;
+          if (activeFilter === 'scoped_unrated' && rec.rating_mode !== 'scoped_unrated') return false;
+          if (!query) return true;
+          var hay = [rec.repo, rec.headline, rec.profile_label, rec.track_label, rec.commit_short, rec.fair_note].join(' ').toLowerCase();
+          return hay.indexOf(query) !== -1;
+        });
+
+        countLabel.textContent = '当前显示 ' + filtered.length + ' 条已核实真实档案（数据库共 ' + RATINGS_DATA.length + ' 条，严禁编造虚假星级）';
+        cardsRow.innerHTML = '';
+
+        if (filtered.length === 0) {
+          var emptyCard = document.createElement('div');
+          emptyCard.className = 'rating-card';
+          emptyCard.style.cursor = 'default';
+          emptyCard.innerHTML = '<h3 class="card-repo-title">未匹配到已建档仓库</h3><p style="font-size:13px;color:var(--color-black-400);margin:0;">你可以先在本地运行 <code class="mono-inline">rc preflight --repo .</code> 跑 10 秒静态自测，然后提交仓库申请独立建档。</p>';
+          cardsRow.appendChild(emptyCard);
+          renderAssessmentSheet(null);
+          return;
+        }
+
+        if (!filtered.some(function (r) { return r.id === selectedRecordId; })) {
+          selectedRecordId = filtered[0].id;
+        }
+
+        filtered.forEach(function (rec) {
+          var card = document.createElement('article');
+          card.id = 'rating-' + rec.id;
+          card.className = 'rating-card' + (rec.id === selectedRecordId ? ' is-selected' : '');
+          card.tabIndex = 0;
+          card.setAttribute('role', 'button');
+          card.setAttribute('aria-pressed', rec.id === selectedRecordId ? 'true' : 'false');
+
+          var org = document.createElement('div');
+          org.className = 'card-org-mark';
+          org.textContent = rec.org_label + ' · ' + rec.stars_meta;
+          card.appendChild(org);
+
+          var h3 = document.createElement('h3');
+          h3.className = 'card-repo-title';
+          h3.textContent = rec.repo;
+          card.appendChild(h3);
+
+          var rigStage = document.createElement('div');
+          rigStage.className = 'card-rig-stage';
+          var miniGrid = document.createElement('div');
+          miniGrid.className = 'rig-mini-grid';
+          rec.dims.forEach(function (dim) {
+            var cell = document.createElement('div');
+            cell.className = 'rig-mini-cell';
+            var lbl = document.createElement('span');
+            lbl.className = 'rig-mini-label';
+            lbl.textContent = dim.id;
+            var dot = document.createElement('span');
+            dot.className = 'rig-state-dot state-' + dim.state;
+            dot.textContent = dim.tag;
+            cell.appendChild(lbl);
+            cell.appendChild(dot);
+            miniGrid.appendChild(cell);
+          });
+          rigStage.appendChild(miniGrid);
+          card.appendChild(rigStage);
+
+          card.appendChild(buildStarPill(rec));
+
+          var cap = document.createElement('div');
+          cap.className = 'card-track-caption';
+          cap.textContent = rec.track_label + '（点击展开详情）';
+          card.appendChild(cap);
+
+          function selectCard() {
+            selectedRecordId = rec.id;
+            renderRatings();
+          }
+          card.addEventListener('click', selectCard);
+          card.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              selectCard();
+            }
+          });
+          cardsRow.appendChild(card);
+        });
+
+        var currentRec = filtered.find(function (r) { return r.id === selectedRecordId; }) || filtered[0];
+        sheetEl.setAttribute('data-active-rating-id', currentRec.id);
+        renderAssessmentSheet(currentRec);
+      }
+
+      function applyArchiveHashRoute(shouldScroll) {
+        var rawHash = String(window.location.hash || '').trim();
+        if (!rawHash || rawHash.charAt(0) !== '#') return false;
+        var targetId = rawHash.slice(1);
+        if (targetId.indexOf('rating-') === 0) {
+          var wantedRecId = targetId.slice('rating-'.length);
+          var matched = RATINGS_DATA.find(function (r) { return r.id === wantedRecId; });
+          if (matched) {
+            selectedRecordId = matched.id;
+            activeFilter = 'all';
+            syncSearchInputs('');
+            ecoTiles.forEach(function (t) {
+              t.classList.toggle('is-active', t.getAttribute('data-filter') === 'all');
+            });
+            renderRatings();
+            if (shouldScroll) {
+              var cardEl = document.getElementById(targetId);
+              if (cardEl && cardEl.scrollIntoView) {
+                cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            }
+            return true;
+          }
+        }
+        if (shouldScroll && targetId) {
+          var anchorEl = document.getElementById(targetId);
+          if (anchorEl && anchorEl.scrollIntoView) {
+            anchorEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function handleSearchInput(srcEl) {
+        syncSearchInputs(srcEl.value);
+        renderRatings();
+      }
+      headerInput.addEventListener('input', function () { handleSearchInput(headerInput); });
+      heroInput.addEventListener('input', function () { handleSearchInput(heroInput); });
+      headerForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        renderRatings();
+        document.getElementById('ratings-showcase').scrollIntoView({ behavior: 'smooth' });
+      });
+      heroForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        renderRatings();
+        document.getElementById('ratings-showcase').scrollIntoView({ behavior: 'smooth' });
+      });
+
+      ecoTiles.forEach(function (tile) {
+        tile.addEventListener('click', function () {
+          ecoTiles.forEach(function (t) { t.classList.remove('is-active'); });
+          tile.classList.add('is-active');
+          activeFilter = tile.getAttribute('data-filter') || 'all';
+          renderRatings();
+        });
+      });
+
+      document.getElementById('btn-view-all-ratings').addEventListener('click', function () {
+        activeFilter = 'all';
+        syncSearchInputs('');
+        ecoTiles.forEach(function (t) {
+          t.classList.toggle('is-active', t.getAttribute('data-filter') === 'all');
+        });
+        renderRatings();
+      });
+
+      window.addEventListener('hashchange', function () {
+        applyArchiveHashRoute(true);
+      });
+
+      renderRatings();
+      applyArchiveHashRoute(true);
+
+      // =========================================================
+      // 2. Explore Scenarios Interactive Strip
+      // =========================================================
+      var TOPIC_COPY = {
+        ship_truth: '<strong>01 测试与交付真伪（Ship Truth）：</strong>查明是否存在 <code class="mono-inline">skip</code>、<code class="mono-inline">-u</code> 快照逃避、<code class="mono-inline">continue-on-error: true</code> 假绿灯或用 <code class="mono-inline">|| true</code> 掩盖失败测试；官方星级必须经干净环境独立实跑通过。',
+        claim_vs_code: '<strong>02 宣传与源码对账（Claim vs Code）：</strong>逐句核对 README、发帖宣传与源码实际行为是否一致；若自称 Zero Telemetry 或 Local-Only 却存在隐藏外传，直接判定红灯 <code class="mono-inline">POOR</code>。',
+        outbound_default: '<strong>03 默认外传与开关（Outbound Default）：</strong>检查安装即默认激活的上报开关、退出子进程后台发包、未尊重 <code class="mono-inline">DO_NOT_TRACK</code> 环境变量及未披露遥测地址。',
+        secrets_and_install: '<strong>04 密钥与安装链（Secrets &amp; Install）：</strong>静态核查隐写 Unicode、<code class="mono-inline">postinstall</code> 钩子、远端管道执行、<code class="mono-inline">~/.ssh</code> / Keychain 敏感路径访问与越界符号链接。',
+        private_delivery: '<strong>团队私有交付单（Private Delivery）：</strong>面向 5–50 人软件交付与外包工作室，平时写代码零弹窗，仅在 <code class="mono-inline">git commit</code> 时生成防篡改 <code class="mono-inline">Ed25519</code> 离线 HTML 验货单供甲方核验。',
+        freshness: '<strong>零宽限期保鲜（Badge Freshness）：</strong>每枚徽章绑定具体 <code class="mono-inline">commit SHA + YYYY-MM</code>；正式上线动态托管后，仓库主分支移动或关键路径变动立即变灰 <code class="mono-inline">Stale</code>，投毒或易主 24 小时内吊销 <code class="mono-inline">Revoked</code>。'
+      };
+      var exploreTiles = document.querySelectorAll('#explore-grid .explore-tile');
+      var exploreDetailBox = document.getElementById('explore-detail-box');
+      exploreTiles.forEach(function (tile) {
+        tile.addEventListener('click', function () {
+          exploreTiles.forEach(function (t) { t.classList.remove('is-active'); });
+          tile.classList.add('is-active');
+          var key = tile.getAttribute('data-topic') || 'ship_truth';
+          exploreDetailBox.innerHTML = TOPIC_COPY[key] || TOPIC_COPY.ship_truth;
+        });
+      });
+
+      // =========================================================
+      // 3. Three-Platform CLI Install & Preflight Tabs
+      // =========================================================
+      var INSTALL_DATA = {
+        unix: {
+          note: '适用于 macOS（Apple Silicon / Intel）与主流 Linux 发行版（需 Go 1.25+，从 v1.1.0 标签本机源码编译安装）：',
+          code: [
+            '# 1. 本机编译安装 rc / redcrag v1.1.0',
+            'curl -fsSL https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.sh | sh',
+            '',
+            '# 2. 【使用者 / 开源作者】10 秒本机只读预检（不执行仓库代码，不签发官星）',
+            'rc preflight --repo . --profile cli',
+            '',
+            '# 3. 【交付团队】给私有仓库装提交门禁并签发 Ed25519 验货单',
+            'rc init --builder claude --keep "refund_ledger,auth_guard"',
+            'rc check --test-cmd "go test ./..." --reviewer auto',
+            'rc verify .redcrag-out/receipt.json --pub .git/redcrag-keys/ed25519.pub'
+          ].join('\n')
+        },
+        win: {
+          note: '未购买商业代码签名证书前，Windows 建议直接使用 Go 1.25+ 本机源码编译，绕开未签名 exe 误报：',
+          code: [
+            '# 1. PowerShell 从 v1.1.0 标签本机源码编译（需 Go 1.25+）',
+            'go install github.com/joy7758/redcrag@v1.1.0',
+            '',
+            '# 2. 【使用者 / 开源作者】10 秒本机只读预检',
+            'redcrag preflight --repo . --profile cli',
+            '',
+            '# 3. 【交付团队】交活重跑测试并验签',
+            'redcrag init --builder claude --keep "refund_ledger,auth_guard"',
+            'redcrag check --test-cmd "go test ./..." --reviewer auto',
+            'redcrag verify .redcrag-out\\receipt.json --pub .git\\redcrag-keys\\ed25519.pub'
+          ].join('\n')
+        }
+      };
+
+      var tabUnix = document.getElementById('tab-unix');
+      var tabWin = document.getElementById('tab-win');
+      var installNote = document.getElementById('install-note');
+      var installCode = document.getElementById('install-code');
+      var installPanel = document.getElementById('panel-install');
+      var btnCopy = document.getElementById('btn-copy-cmd');
+      var currentPlatform = 'unix';
+
+      function renderInstall(platform) {
+        currentPlatform = platform;
+        var item = INSTALL_DATA[platform];
+        installNote.textContent = item.note;
+        installCode.textContent = item.code;
+        tabUnix.setAttribute('aria-selected', platform === 'unix' ? 'true' : 'false');
+        tabWin.setAttribute('aria-selected', platform === 'win' ? 'true' : 'false');
+        installPanel.setAttribute('aria-labelledby', platform === 'unix' ? 'tab-unix' : 'tab-win');
+        btnCopy.textContent = '复制命令';
+        btnCopy.classList.remove('is-copied');
+      }
+
+      tabUnix.addEventListener('click', function () { renderInstall('unix'); });
+      tabWin.addEventListener('click', function () { renderInstall('win'); });
+      btnCopy.addEventListener('click', function () {
+        var text = INSTALL_DATA[currentPlatform].code;
+        function markCopied() {
+          btnCopy.textContent = '已复制命令';
+          btnCopy.classList.add('is-copied');
+          window.setTimeout(function () {
+            btnCopy.textContent = '复制命令';
+            btnCopy.classList.remove('is-copied');
+          }, 1800);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(markCopied, fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+        function fallbackCopy() {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          document.body.removeChild(ta);
+          markCopied();
+        }
+      });
+      renderInstall('unix');
+
+      // =========================================================
+      // 4. Pure-JS SHA-256 + SHA-512 + RFC 8032 Ed25519 Offline Verifier
+      // =========================================================
+      function utf8Bytes(str) {
+        if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+        var utf8 = unescape(encodeURIComponent(str));
+        var arr = new Uint8Array(utf8.length);
+        for (var i = 0; i < utf8.length; i++) arr[i] = utf8.charCodeAt(i);
+        return arr;
+      }
+
+      function bytesToHex(bytes) {
+        var out = '';
+        for (var i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+        return out;
+      }
+
+      function hexToBytes(hex) {
+        var clean = String(hex || '').trim();
+        if (clean.length % 2 !== 0) return null;
+        var out = new Uint8Array(clean.length / 2);
+        for (var i = 0; i < out.length; i++) {
+          var v = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+          if (Number.isNaN(v)) return null;
+          out[i] = v;
+        }
+        return out;
+      }
+
+      function sha256Bytes(data) {
+        var K = new Uint32Array([
+          0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+          0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+          0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+          0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+          0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+          0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+          0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+          0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+        ]);
+        var H = new Uint32Array([
+          0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+        ]);
+        var bitLen = data.length * 8;
+        var padLen = ((data.length + 9 + 63) >> 6) << 6;
+        var buf = new Uint8Array(padLen);
+        buf.set(data);
+        buf[data.length] = 0x80;
+        var dv = new DataView(buf.buffer);
+        dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+        dv.setUint32(padLen - 4, bitLen >>> 0, false);
+
+        var w = new Uint32Array(64);
+        function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+        for (var off = 0; off < padLen; off += 64) {
+          for (var i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+          for (var i = 16; i < 64; i++) {
+            var s0 = rotr(w[i-15],7) ^ rotr(w[i-15],18) ^ (w[i-15] >>> 3);
+            var s1 = rotr(w[i-2],17) ^ rotr(w[i-2],19) ^ (w[i-2] >>> 10);
+            w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+          }
+          var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+          for (var i = 0; i < 64; i++) {
+            var S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
+            var ch = (e & f) ^ (~e & g);
+            var t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+            var S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
+            var maj = (a & b) ^ (a & c) ^ (b & c);
+            var t2 = (S0 + maj) >>> 0;
+            h = g; g = f; f = e; e = (d + t1) >>> 0;
+            d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+          }
+          H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+          H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+        }
+        var out = new Uint8Array(32);
+        var ov = new DataView(out.buffer);
+        for (var i = 0; i < 8; i++) ov.setUint32(i * 4, H[i], false);
+        return out;
+      }
+
+      function sha512Bytes(data) {
+        var M64 = (1n << 64n) - 1n;
+        var K = [
+          0x428a2f98d728ae22n,0x7137449123ef65cdn,0xb5c0fbcfec4d3b2fn,0xe9b5dba58189dbbcn,
+          0x3956c25bf348b538n,0x59f111f1b605d019n,0x923f82a4af194f9bn,0xab1c5ed5da6d8118n,
+          0xd807aa98a3030242n,0x12835b0145706fben,0x243185be4ee4b28cn,0x550c7dc3d5ffb4e2n,
+          0x72be5d74f27b896fn,0x80deb1fe3b1696b1n,0x9bdc06a725c71235n,0xc19bf174cf692694n,
+          0xe49b69c19ef14ad2n,0xefbe4786384f25e3n,0x0fc19dc68b8cd5b5n,0x240ca1cc77ac9c65n,
+          0x2de92c6f592b0275n,0x4a7484aa6ea6e483n,0x5cb0a9dcbd41fbd4n,0x76f988da831153b5n,
+          0x983e5152ee66dfabn,0xa831c66d2db43210n,0xb00327c898fb213fn,0xbf597fc7beef0ee4n,
+          0xc6e00bf33da88fc2n,0xd5a79147930aa725n,0x06ca6351e003826fn,0x142929670a0e6e70n,
+          0x27b70a8546d22ffcn,0x2e1b21385c26c926n,0x4d2c6dfc5ac42aedn,0x53380d139d95b3dfn,
+          0x650a73548baf63den,0x766a0abb3c77b2a8n,0x81c2c92e47edaee6n,0x92722c851482353bn,
+          0xa2bfe8a14cf10364n,0xa81a664bbc423001n,0xc24b8b70d0f89791n,0xc76c51a30654be30n,
+          0xd192e819d6ef5218n,0xd69906245565a910n,0xf40e35855771202an,0x106aa07032bbd1b8n,
+          0x19a4c116b8d2d0c8n,0x1e376c085141ab53n,0x2748774cdf8eeb99n,0x34b0bcb5e19b48a8n,
+          0x391c0cb3c5c95a63n,0x4ed8aa4ae3418acbn,0x5b9cca4f7763e373n,0x682e6ff3d6b2b8a3n,
+          0x748f82ee5defb2fcn,0x78a5636f43172f60n,0x84c87814a1f0ab72n,0x8cc702081a6439ecn,
+          0x90befffa23631e28n,0xa4506cebde82bde9n,0xbef9a3f7b2c67915n,0xc67178f2e372532bn,
+          0xca273eceea26619cn,0xd186b8c721c0c207n,0xeada7dd6cde0eb1en,0xf57d4f7fee6ed178n,
+          0x06f067aa72176fban,0x0a637dc5a2c898a6n,0x113f9804bef90daen,0x1b710b35131c471bn,
+          0x28db77f523047d84n,0x32caab7b40c72493n,0x3c9ebe0a15c9bebcn,0x431d67c49c100d4cn,
+          0x4cc5d4becb3e42b6n,0x597f299cfc657e2an,0x5fcb6fab3ad6faecn,0x6c44198c4a475817n
+        ];
+        var H = [
+          0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,
+          0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n
+        ];
+        function rotr(x, n) { return ((x >> BigInt(n)) | (x << BigInt(64 - n))) & M64; }
+        var bitLen = BigInt(data.length) * 8n;
+        var padLen = Math.ceil((data.length + 17) / 128) * 128;
+        var buf = new Uint8Array(padLen);
+        buf.set(data);
+        buf[data.length] = 0x80;
+        for (var i = 0; i < 16; i++) buf[padLen - 1 - i] = Number((bitLen >> BigInt(i * 8)) & 0xffn);
+        var w = new Array(80);
+        for (var off = 0; off < padLen; off += 128) {
+          for (var i = 0; i < 16; i++) {
+            var v = 0n;
+            for (var j = 0; j < 8; j++) v = (v << 8n) | BigInt(buf[off + i * 8 + j]);
+            w[i] = v;
+          }
+          for (var i = 16; i < 80; i++) {
+            var s0 = rotr(w[i-15],1) ^ rotr(w[i-15],8) ^ (w[i-15] >> 7n);
+            var s1 = rotr(w[i-2],19) ^ rotr(w[i-2],61) ^ (w[i-2] >> 6n);
+            w[i] = (w[i-16] + s0 + w[i-7] + s1) & M64;
+          }
+          var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+          for (var i = 0; i < 80; i++) {
+            var S1 = rotr(e,14) ^ rotr(e,18) ^ rotr(e,41);
+            var ch = (e & f) ^ ((~e & M64) & g);
+            var t1 = (h + S1 + ch + K[i] + w[i]) & M64;
+            var S0 = rotr(a,28) ^ rotr(a,34) ^ rotr(a,39);
+            var maj = (a & b) ^ (a & c) ^ (b & c);
+            var t2 = (S0 + maj) & M64;
+            h = g; g = f; f = e; e = (d + t1) & M64;
+            d = c; c = b; b = a; a = (t1 + t2) & M64;
+          }
+          H[0]=(H[0]+a)&M64; H[1]=(H[1]+b)&M64; H[2]=(H[2]+c)&M64; H[3]=(H[3]+d)&M64;
+          H[4]=(H[4]+e)&M64; H[5]=(H[5]+f)&M64; H[6]=(H[6]+g)&M64; H[7]=(H[7]+h)&M64;
+        }
+        var out = new Uint8Array(64);
+        for (var i = 0; i < 8; i++) {
+          var v = H[i];
+          for (var j = 7; j >= 0; j--) { out[i * 8 + j] = Number(v & 0xffn); v >>= 8n; }
+        }
+        return out;
+      }
+
+      var ED_P = (1n << 255n) - 19n;
+      var ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+      function modP(a) { var r = a % ED_P; return r >= 0n ? r : r + ED_P; }
+      function modPow(b, e, m) {
+        var res = 1n;
+        b = ((b % m) + m) % m;
+        while (e > 0n) { if (e & 1n) res = (res * b) % m; e >>= 1n; b = (b * b) % m; }
+        return res;
+      }
+      function modInv(a, m) { return modPow(a, m - 2n, m); }
+      var ED_D = modP(-121665n * modInv(121666n, ED_P));
+      var ED_I = modPow(2n, (ED_P - 1n) / 4n, ED_P);
+      var ED_BY = modP(4n * modInv(5n, ED_P));
+
+      function bytesLEToBigInt(bytes) {
+        var v = 0n;
+        for (var i = bytes.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(bytes[i]);
+        return v;
+      }
+      function bigIntToBytesLE32(v) {
+        var out = new Uint8Array(32);
+        var x = v;
+        for (var i = 0; i < 32; i++) { out[i] = Number(x & 0xffn); x >>= 8n; }
+        return out;
+      }
+      function recoverX(y, sign) {
+        if (y >= ED_P) return null;
+        var y2 = (y * y) % ED_P;
+        var x2 = modP((y2 - 1n) * modInv(modP(ED_D * y2 + 1n), ED_P));
+        if (x2 === 0n) return sign ? null : 0n;
+        var x = modPow(x2, (ED_P + 3n) / 8n, ED_P);
+        if (modP(x * x - x2) !== 0n) x = modP(x * ED_I);
+        if (modP(x * x - x2) !== 0n) return null;
+        if ((x & 1n) !== sign) x = ED_P - x;
+        return x;
+      }
+      var ED_BX = recoverX(ED_BY, 0n);
+      var ED_B = [ED_BX, ED_BY, 1n, modP(ED_BX * ED_BY)];
+
+      function decodePoint(bytes) {
+        if (!bytes || bytes.length !== 32) return null;
+        var copy = new Uint8Array(bytes);
+        var sign = BigInt((copy[31] & 0x80) >> 7);
+        copy[31] &= 0x7f;
+        var y = bytesLEToBigInt(copy);
+        var x = recoverX(y, sign);
+        if (x === null) return null;
+        return [x, y, 1n, modP(x * y)];
+      }
+      function encodePoint(pt) {
+        var zInv = modInv(pt[2], ED_P);
+        var x = modP(pt[0] * zInv);
+        var y = modP(pt[1] * zInv);
+        var out = bigIntToBytesLE32(y);
+        if (x & 1n) out[31] |= 0x80;
+        return out;
+      }
+      function pointAdd(P, Q) {
+        var A = modP((P[1] - P[0]) * (Q[1] - Q[0]));
+        var B = modP((P[1] + P[0]) * (Q[1] + Q[0]));
+        var C = modP(2n * P[3] * Q[3] * ED_D);
+        var D = modP(2n * P[2] * Q[2]);
+        var E = modP(B - A);
+        var F = modP(D - C);
+        var G = modP(D + C);
+        var H = modP(B + A);
+        return [modP(E * F), modP(G * H), modP(F * G), modP(E * H)];
+      }
+      function scalarMult(P, s) {
+        var R = [0n, 1n, 1n, 0n];
+        var Q = P;
+        var k = s;
+        while (k > 0n) { if (k & 1n) R = pointAdd(R, Q); Q = pointAdd(Q, Q); k >>= 1n; }
+        return R;
+      }
+      function bytesEqual(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        var diff = 0;
+        for (var i = 0; i < a.length; i++) diff |= (a[i] ^ b[i]);
+        return diff === 0;
+      }
+      function ed25519Verify(msgBytes, sigBytes, pubBytes) {
+        if (!sigBytes || !pubBytes || sigBytes.length !== 64 || pubBytes.length !== 32) return false;
+        var A = decodePoint(pubBytes);
+        if (!A) return false;
+        var R_bytes = sigBytes.slice(0, 32);
+        var S_bytes = sigBytes.slice(32, 64);
+        var R = decodePoint(R_bytes);
+        if (!R) return false;
+        var S = bytesLEToBigInt(S_bytes);
+        if (S >= ED_L) return false;
+        var hInput = new Uint8Array(64 + msgBytes.length);
+        hInput.set(R_bytes, 0);
+        hInput.set(pubBytes, 32);
+        hInput.set(msgBytes, 64);
+        var h = bytesLEToBigInt(sha512Bytes(hInput)) % ED_L;
+        var lhs = encodePoint(scalarMult(ED_B, S));
+        var rhs = encodePoint(pointAdd(R, scalarMult(A, h)));
+        return bytesEqual(lhs, rhs);
+      }
+
+      // =========================================================
+      // 5. Real Cryptographic Sample & Tamper Demo (preserved verbatim)
+      // =========================================================
+      var PINNED_NOTARY_PUB_HEX = '2ff0a612d422a07ee4bcee1bb4df2c9ce6087fd66cd83a3b97d43b255bc12d54';
+      var SIGNED_PAYLOAD_SHA256 = 'ab59736596be180c7dcaccfca1f6e40b88d8e4ab58fd2a7945d5bd6840a09114';
+      var SIGNED_ED25519_SIG_HEX = '3f440bd7b3515aa0b9f204b216019800f8967fcea1b7a2f3695a966f8acec8e483a7eff1d672ea9c5aa4e218620115703a6e36a990bb4ac7b7110e57db3ff20e';
+
+      var GENUINE_PAYLOAD = {
+        schema_version: 'redcrag-receipt/1.0',
+        project_name: '某电商结算与退款对账模块（里程碑 M2）',
+        head_commit_sha: 'a84f91c2e3d0b5179e4f12a08c55b30192d17f04',
+        diff_sha256: '4b92e1a07c3f88d2105e71c4a9b60f23d811e74c52a09612f3d8a7b4c910e523',
+        spec_sha256: '9f3a8c12e47b05d198a4c2f6110e84d3b729a1c044e8173b2d99f10a63e5c218',
+        spec_files: ['docs/结算与退款需求规格-v2.md'],
+        checked_at: '2026-11-28T14:20:00+08:00',
+        verdict: 'BLOCK',
+        trust_tier: 'ISOLATED_CI_NOTARY',
+        notary_provider: 'redcrag-notary',
+        builder_family: 'Claude',
+        reviewer_family: 'Codex',
+        can_self_approve: false,
+        test_command: 'pytest -q tests/',
+        test_exit_code: 1,
+        test_output_sha256: '7e14c890b21a5f63d08e4a129c7b35d6f0a2148e7b31c9024d6f8a102c5b7e91',
+        changed_files: [
+          'app/refund/reconcile.py',
+          'app/refund/ledger.py',
+          'tests/test_refund_idempotency.py'
+        ],
+        items: [
+          {
+            code: 'NO_TEST_TAMPER',
+            title: '① 测试考卷与红线防偷改',
+            status: 'PASS',
+            summary: 'tests/ 用例文件与老板锁定的必留字段 refund_ledger 均未被偷改或加跳过标记'
+          },
+          {
+            code: 'NO_SECRET_LEAK',
+            title: '② 密码密钥与隐形字符拦截',
+            status: 'PASS',
+            summary: '分段流式扫描本次全部改动，未发现明文密钥、.env 泄露或隐形控制字符'
+          },
+          {
+            code: 'CLEAN_TEST_RERUN',
+            title: '③ 干净环境真实测试复跑',
+            status: 'BLOCK',
+            summary: '清空可疑环境变量重跑 pytest，第 3 项退款并发幂等性测试失败（退出码 1）'
+          },
+          {
+            code: 'CROSS_MODEL_AUDIT',
+            title: '④ 跨家 AI（Codex）只读对账',
+            status: 'BLOCK',
+            summary: '对照需求文档第 4.2 条，退款流水缺少幂等锁兜底，拦截提交并通知项目负责人'
+          }
+        ],
+        public_key_hex: PINNED_NOTARY_PUB_HEX
+      };
+
+      function clonePayload(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+      function verifyReceiptObject(payloadObj, signedHashHex, sigHex, pinnedPubHex) {
+        var canonical = JSON.stringify(payloadObj);
+        var digestBytes = sha256Bytes(utf8Bytes(canonical));
+        var computedHex = bytesToHex(digestBytes);
+        var hashMatches = (computedHex === signedHashHex);
+        var sigMatches = ed25519Verify(digestBytes, hexToBytes(sigHex), hexToBytes(pinnedPubHex));
+        return {
+          canonical: canonical,
+          computedHex: computedHex,
+          hashMatches: hashMatches,
+          sigMatches: sigMatches,
+          valid: Boolean(hashMatches && sigMatches && payloadObj.can_self_approve === false)
+        };
+      }
+
+      var receiptCard = document.getElementById('receipt-card');
+      var verifyBanner = document.getElementById('verify-banner');
+      var verifyBadgeText = document.getElementById('verify-badge-text');
+      var verifySub = document.getElementById('verify-sub');
+      var verdictPill = document.getElementById('receipt-verdict-pill');
+      var metaEl = document.getElementById('receipt-meta');
+      var tbodyEl = document.getElementById('receipt-items-body');
+      var cryptoPub = document.getElementById('crypto-pub');
+      var cryptoSignedHash = document.getElementById('crypto-signed-hash');
+      var cryptoLiveHash = document.getElementById('crypto-live-hash');
+      var cryptoSigResult = document.getElementById('crypto-sig-result');
+      var rawJsonPre = document.getElementById('raw-json-pre');
+      var demoHint = document.getElementById('demo-status-hint');
+      var btnTamper = document.getElementById('btn-tamper');
+      var btnRestore = document.getElementById('btn-restore');
+
+      function createMetaRow(label, val, isMono) {
+        var div = document.createElement('div');
+        div.appendChild(document.createTextNode(label + '：'));
+        var node = document.createElement(isMono ? 'code' : 'strong');
+        if (isMono) node.className = 'mono-inline';
+        node.textContent = val;
+        div.appendChild(node);
+        return div;
+      }
+
+      function renderReceipt(isTamperedMode) {
+        var payload = clonePayload(GENUINE_PAYLOAD);
+        if (isTamperedMode) {
+          payload.verdict = 'PASS';
+          payload.test_exit_code = 0;
+          payload.items[2].status = 'PASS';
+          payload.items[2].summary = '全部 24 项测试已通过（退出码 0）';
+          payload.items[3].status = 'PASS';
+          payload.items[3].summary = 'Codex 复核通过，满足上线标准';
+        }
+
+        var res = verifyReceiptObject(payload, SIGNED_PAYLOAD_SHA256, SIGNED_ED25519_SIG_HEX, PINNED_NOTARY_PUB_HEX);
+
+        if (res.valid) {
+          receiptCard.classList.remove('is-tampered');
+          verifyBanner.className = 'verify-banner is-valid';
+          verifyBadgeText.textContent = '防伪公章验证有效 · 原件未篡改';
+          verifySub.textContent = '浏览器已离线核验 SHA-256 摘要与 RFC 8032 Ed25519 公章。注意：本单公章真实有效，单内如实记录了第 3 项测试未通过。';
+          verdictPill.className = 'verdict-pill is-block';
+          verdictPill.textContent = '拦截未通过';
+          demoHint.innerHTML = '当前状态：<strong>正版原件</strong>。浏览器的纯 JS 密码学验签器已离线核算摘要与数字公章，确认内容与签发时完全一致。';
+          btnTamper.disabled = false;
+          btnRestore.disabled = true;
+        } else {
+          receiptCard.classList.add('is-tampered');
+          verifyBanner.className = 'verify-banner is-tampered';
+          verifyBadgeText.textContent = '防伪警报：验货单已被私自篡改，Ed25519 公章验签失败';
+          verifySub.textContent = '尽管下方文字被改成了“通过”，但当前内容的 SHA-256 摘要与公证原件不符，RFC 8032 Ed25519 验签当场不通过，甲方双击网页即可识别造假。';
+          verdictPill.className = 'verdict-pill is-faked-pass';
+          verdictPill.textContent = '伪造显示：验货通过（公章已失效）';
+          demoHint.innerHTML = '当前状态：<strong style="color:#b50600;">已被篡改并触发防伪警报</strong>。即使只改了“未通过”三个字，因缺少独立后台私钥，公章校验立即报错。';
+          btnTamper.disabled = true;
+          btnRestore.disabled = false;
+        }
+
+        metaEl.innerHTML = '';
+        metaEl.appendChild(createMetaRow('交付项目', payload.project_name, false));
+        metaEl.appendChild(createMetaRow('公证等级', payload.trust_tier + '（' + payload.notary_provider + '）', true));
+        metaEl.appendChild(createMetaRow('提交哈希 (head_commit_sha)', payload.head_commit_sha.slice(0, 16) + '...', true));
+        metaEl.appendChild(createMetaRow('变更指纹 (diff_sha256)', payload.diff_sha256.slice(0, 16) + '...', true));
+        metaEl.appendChild(createMetaRow('需求文档指纹 (spec_sha256)', payload.spec_sha256.slice(0, 16) + '...', true));
+        metaEl.appendChild(createMetaRow('施工 / 验货模型', payload.builder_family + ' → ' + payload.reviewer_family + '（禁止自审）', false));
+        metaEl.appendChild(createMetaRow('核验时间', payload.checked_at, true));
+        metaEl.appendChild(createMetaRow('测试退出码', String(payload.test_exit_code) + (isTamperedMode ? '（已被私自改为 0）' : ''), true));
+
+        tbodyEl.innerHTML = '';
+        for (var i = 0; i < payload.items.length; i++) {
+          var item = payload.items[i];
+          var tr = document.createElement('tr');
+          var wasModified = isTamperedMode && (i === 2 || i === 3);
+          if (wasModified) tr.className = 'is-faked-row';
+
+          var tdTitle = document.createElement('td');
+          tdTitle.style.fontWeight = '600';
+          tdTitle.textContent = item.title;
+
+          var tdStatus = document.createElement('td');
+          var tag = document.createElement('span');
+          if (wasModified) {
+            tag.className = 'status-tag is-faked';
+            tag.textContent = '通过（已篡改）';
+          } else if (item.status === 'PASS') {
+            tag.className = 'status-tag is-pass';
+            tag.textContent = '通过';
+          } else {
+            tag.className = 'status-tag is-block';
+            tag.textContent = '未通过';
+          }
+          tdStatus.appendChild(tag);
+
+          var tdSummary = document.createElement('td');
+          tdSummary.textContent = item.summary;
+
+          tr.appendChild(tdTitle);
+          tr.appendChild(tdStatus);
+          tr.appendChild(tdSummary);
+          tbodyEl.appendChild(tr);
+        }
+
+        cryptoPub.textContent = PINNED_NOTARY_PUB_HEX;
+        cryptoSignedHash.textContent = SIGNED_PAYLOAD_SHA256;
+        cryptoLiveHash.textContent = res.computedHex + (res.hashMatches ? '（与原件一致）' : '（与原件摘要不匹配）');
+        cryptoLiveHash.className = 'crypto-val ' + (res.hashMatches ? 'is-ok' : 'is-bad');
+        cryptoSigResult.textContent = res.valid
+          ? 'VALID（纯 JS BigInt RFC 8032 验签通过 · 原件未改）'
+          : 'INVALID（验签失败 · 内容已被篡改，原公章拒绝背书）';
+        cryptoSigResult.className = 'crypto-val ' + (res.valid ? 'is-ok' : 'is-bad');
+
+        rawJsonPre.textContent = JSON.stringify(payload, null, 2);
+      }
+
+      btnTamper.addEventListener('click', function () { renderReceipt(true); });
+      btnRestore.addEventListener('click', function () { renderReceipt(false); });
+
+      window.__redcragVerifyTest = function () {
+        var okRes = verifyReceiptObject(clonePayload(GENUINE_PAYLOAD), SIGNED_PAYLOAD_SHA256, SIGNED_ED25519_SIG_HEX, PINNED_NOTARY_PUB_HEX);
+        var badObj = clonePayload(GENUINE_PAYLOAD);
+        badObj.verdict = 'PASS';
+        badObj.test_exit_code = 0;
+        badObj.items[2].status = 'PASS';
+        var badRes = verifyReceiptObject(badObj, SIGNED_PAYLOAD_SHA256, SIGNED_ED25519_SIG_HEX, PINNED_NOTARY_PUB_HEX);
+        return { genuineValid: okRes.valid, tamperedValid: badRes.valid };
+      };
+
+      renderReceipt(false);
+    })();
+  </script>
+</body>
+</html>
