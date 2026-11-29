@@ -1,0 +1,112 @@
+{
+  "schema_version": "redcrag-ratings-index/1.0",
+  "protocol_version": "redcrag-protocol/1.1",
+  "updated_at": "2026-11-29",
+  "transparency_ledger": {
+    "independent_audits": 1,
+    "self_control_samples": 1,
+    "external_submissions_total": 0,
+    "external_first_pass_4plus": 0,
+    "private_remediations": 0
+  },
+  "records": [
+    {
+      "id": "browser-use-456ff15",
+      "repo": "browser-use/browser-use",
+      "repo_url": "https://github.com/browser-use/browser-use",
+      "stars_snapshot": 122298,
+      "profile": "Profile A · AI Agent / Python",
+      "track": "independent_audit",
+      "track_label": "独立抽检",
+      "relationship_disclosed": false,
+      "tested_commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
+      "short_sha": "456ff15",
+      "tested_month": "2026-11",
+      "rating_mode": "scoped_unrated",
+      "official_stars": null,
+      "status_label": "SCOPED CHECK · 未评级",
+      "headline_zh": "默认上报访问网址，退出待发时拉起后台进程，未匹配 DO_NOT_TRACK",
+      "headline_en": "Telemetry defaults on (visited URLs + detached exit sender when queued); DO_NOT_TRACK matched 0 lines.",
+      "badge_svg": "ratings/badges/browser-use-456ff15.svg",
+      "freshness": "commit-pinned · zero grace period when HEAD moves",
+      "dimensions": {
+        "ship_truth": {
+          "status": "NOT_TESTED",
+          "short": "本次仅抽检遥测范围"
+        },
+        "claim_vs_code": {
+          "status": "NOT_TESTED",
+          "short": "仅核对 README:183 遥测说明，未全量核验其余声明"
+        },
+        "outbound_default": {
+          "status": "POOR",
+          "short": "默认传 URL + 退出后台进程"
+        },
+        "secrets_and_install": {
+          "status": "NOT_TESTED",
+          "short": "未完成全仓与安装链扫描"
+        }
+      },
+      "evidence_links": [
+        {
+          "label": "ANONYMIZED_TELEMETRY 默认 'true' (config.py#L49-L51)",
+          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/config.py#L49-L51"
+        },
+        {
+          "label": "_at_exit 与 start_new_session=True 独立进程 (service.py#L572-L622)",
+          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L572-L622"
+        },
+        {
+          "label": "README 第 183 行已披露与关闭开关 (README.md#L183)",
+          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/README.md#L183"
+        }
+      ],
+      "fair_note": "Maintainer discloses telemetry in README:183 with ANONYMIZED_TELEMETRY=false and `browser-use telemetry disable`. Ship Truth & Secrets & Install are honestly marked NOT_TESTED because only telemetry paths were verified in this issue."
+    },
+    {
+      "id": "redcrag-self-control-v110",
+      "repo": "joy7758/redcrag",
+      "repo_url": "https://github.com/joy7758/redcrag",
+      "stars_snapshot": 0,
+      "profile": "Profile A · Go CLI",
+      "track": "self_control",
+      "track_label": "自控样板 · 已披露关联",
+      "relationship_disclosed": true,
+      "tested_commit_sha": null,
+      "short_sha": "PENDING_TAG",
+      "tested_month": "2026-11",
+      "rating_mode": "scoped_unrated",
+      "official_stars": null,
+      "status_label": "SELF-CONTROL BASELINE · 待打 tag 独立复核",
+      "headline_zh": "红岩自有 CLI 样板仓：仅作结构对照演示，绝不自我签发官星",
+      "headline_en": "RedCrag's own CLI repo baseline for Protocol v1.1 pipeline demonstration; barred from self-awarding stars.",
+      "badge_svg": null,
+      "freshness": "can_self_approve=false · 待打 v1.1.0 tag 后交独立复核",
+      "dimensions": {
+        "ship_truth": {
+          "status": "NOT_TESTED",
+          "short": "本地 go test -race 通过，待 tag 后独立复核"
+        },
+        "claim_vs_code": {
+          "status": "NOT_TESTED",
+          "short": "本地 preflight 对账通过，待独立复核"
+        },
+        "outbound_default": {
+          "status": "NOT_TESTED",
+          "short": "本地扫描零外传，待运行抓包复核"
+        },
+        "secrets_and_install": {
+          "status": "NOT_TESTED",
+          "short": "self-audit 零告警，待独立建档"
+        }
+      },
+      "evidence_links": [
+        {
+          "label": "RedCrag Rating Protocol v1.1",
+          "url": "https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md"
+        }
+      ],
+      "fair_note": "Relationship disclosed: joy7758/redcrag is operated by RedCrag itself (can_self_approve=false). It serves only as a structural self-control baseline and does not award itself official external stars."
+    }
+  ]
+}

@@ -34,6 +34,8 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "preflight":
+		err = cmdPreflight(os.Args[2:])
 	case "keygen":
 		err = cmdKeygen(os.Args[2:])
 	case "init":
@@ -59,8 +61,58 @@ func main() {
 }
 
 func printUsage(cmdName string) {
-	fmt.Fprintf(os.Stderr, "红岩 RedCrag (%s) v%s — AI 代码隐形监理与防伪验货单\n", cmdName, RedCragVersion)
-	fmt.Fprintf(os.Stderr, "用法: %s <keygen|init|check|verify|version> [参数]\n", cmdName)
+	fmt.Fprintf(os.Stderr, "红岩实测 RedCrag (%s) v%s — 开源安全实测预检与 AI 代码防伪验货单\n", cmdName, RedCragVersion)
+	fmt.Fprintf(os.Stderr, "用法: %s <preflight|keygen|init|check|verify|version> [参数]\n", cmdName)
+}
+
+func cmdPreflight(args []string) error {
+	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	repo := fs.String("repo", ".", "待自测的开源项目目录（严格只读，绝不执行被测代码，不签发官星）")
+	profile := fs.String("profile", "cli", "项目形态模板（cli|skill）")
+	format := fs.String("format", "text", "输出格式（text|json）")
+	outPath := fs.String("out", "", "可选：将预检 JSON 报告原子写入指定文件路径（禁止穿透符号链接）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	fmtMode := strings.ToLower(strings.TrimSpace(*format))
+	if fmtMode != "text" && fmtMode != "json" {
+		return fmt.Errorf("未知 --format=%s（仅支持 text 或 json）", *format)
+	}
+	var (
+		absOut            string
+		forbiddenRepoInfo os.FileInfo
+	)
+	if strings.TrimSpace(*outPath) != "" {
+		resolvedOut, err := filepath.Abs(*outPath)
+		if err != nil {
+			return err
+		}
+		repoInfo, err := ensureOutPathOutsideRepo(*repo, resolvedOut)
+		if err != nil {
+			return err
+		}
+		absOut = resolvedOut
+		forbiddenRepoInfo = repoInfo
+	}
+	rep, err := RunPreflight(*repo, *profile)
+	if err != nil {
+		return err
+	}
+	jb, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	if absOut != "" {
+		if err := writeFileAnchoredNoSymlink(absOut, forbiddenRepoInfo, append(jb, '\n'), 0o644); err != nil {
+			return err
+		}
+	}
+	if fmtMode == "json" {
+		fmt.Println(string(jb))
+		return nil
+	}
+	fmt.Print(FormatPreflightText(rep))
+	return nil
 }
 
 func cmdVersion(cmdName string) {

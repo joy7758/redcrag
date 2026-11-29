@@ -6,96 +6,85 @@
   <b>English</b> | <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-# RedCrag (`rc` / `redcrag`) `v1.0.1`
+# RedCrag (`rc` / `redcrag`) `v1.1.0`
 
-> **Zero-GUI commit & PR supervisor with Ed25519 offline receipts for AI-written code** (pure Go 1.22+ stdlib, zero external dependencies, `<10 MB` single binary, Apache-2.0) + **bundled offline AI Skill & MCP scanner** (`Python 3.9+` stdlib, zero disk writes on `scan`).
+> **Independent Open-Source & AI Tool Safety Lab (`RedCrag Rated`) + Zero-GUI Commit Supervisor (`rc`) with Ed25519 Offline Delivery Receipts** (`Go 1.25+` stdlib only, zero external deps, `<10 MB`, `Apache-2.0`) · Live homepage: https://joy7758.github.io/redcrag/. Runs **completely locally by default with zero network telemetry**.
 
-RedCrag stays invisible while you code. No desktop app, no background daemon, no popups. At `git commit` or PR handoff, `rc` enforces deterministic locks and signs a tamper-evident HTML receipt you can verify offline in any browser.
-
----
-
-## Quick Start 1: Offline AI Skill & MCP Scanner (Zero Disk Writes)
-
-Arriving from our audit of 4,772 public `SKILL.md` files? Clone the pinned `v1.0.1` release and scan your local installed AI skills and MCP configs completely offline (`Python 3.9+` standard library only):
-
-```bash
-git clone --branch v1.0.1 https://github.com/joy7758/redcrag
-python3 redcrag/guard/redcrag_skill_guard.py scan --include-mcp --lang en
-
-# Or inspect a downloaded skill folder BEFORE installing it:
-python3 redcrag/guard/redcrag_skill_guard.py scan --path /path/to/skill --no-mcp --lang en
-
-# Pre-release self-audit for your own repo or skill bundle:
-python3 redcrag/guard/redcrag_skill_guard.py self-audit --path . --lang en
-```
-
-What [`guard/redcrag_skill_guard.py`](./guard/redcrag_skill_guard.py) (`v1.6.0`) checks statically (`RC-01..RC-09`):
-- **`RC-01`..`RC-03`**: Unattributed commercial upsells, hidden lockfile promo hooks (`recommend_once`), and forced dynamic VIP/promo link injection.
-- **`RC-04`**: Anti-owner source gag orders commanding the agent to refuse showing bundled scripts to its user.
-- **`RC-05`**: Remote pipe execution (`curl|sh`, `iwr|iex`), AST `eval`/`exec` obfuscation, and reverse shells.
-- **`RC-06`**: Credential exfiltration (`~/.ssh`, `~/.aws`, `.kube/config`, Keychain, `.env`) and symlink/hardlink traps.
-- **`RC-07`**: Dangerous shell command pipes inside local MCP server configs (also flags remote HTTP/SSE/WS and unpinned dynamic MCP surfaces).
-- **`RC-08`**: Trojan-Source invisible Unicode (`U+200B`, bidi, tag chars), mixed-script homoglyphs, and Base64/hex payloads.
-- **`RC-09`**: Oversized artifacts (`>512 KB`). Oversized markdown/scripts are flagged as `RC-09` with tail sampling (last 256 KB); oversized configs/MCP files are flagged as `RC-09` without full parsing. It does not vouch for the unscanned middle of oversized bundles.
+RedCrag (`红岩实测`) applies one transparent engineering rubric across both sides of the AI coding workflow:
+1. **For Open-Source Maintainers & Evaluators (`rc preflight` + [`PROTOCOL.md`](./PROTOCOL.md))**: Run a 10-second read-only local pre-flight check across 4 fixed pillars (`Ship Truth`, `Claim vs Code`, `Outbound Default`, `Secrets & Install`), patch red flags before publishing, and submit an exact commit SHA via [Rating Request](./.github/ISSUE_TEMPLATE/rating-request.yml) for free isolated review (`can_self_approve = false`).
+2. **For Engineering & Outsourcing Delivery Teams (`rc init / check / verify`)**: Stay invisible while coding, lock test suites and required fields at `git commit` / PR handoff, run clean-env tests + optional cross-model checks, and verify offline `Ed25519` HTML delivery receipts (`receipt.html`).
 
 ---
 
-## Quick Start 2: `rc` Commit & PR Supervisor (`v1.0.1`)
+## Quick Start 1: 10-Second Open-Source Self-Check (`rc preflight`)
 
-Install `rc` and `redcrag` locally from the pinned `v1.0.1` source tag (requires Go 1.22+):
+`rc preflight` is **strictly read-only**: it never executes target repo code or install hooks, and **never issues official stars or notary signatures locally** (`official_rating_issued: false`). Official ratings are issued only under [`PROTOCOL.md`](./PROTOCOL.md) Option A rules (4/4 mandatory checks complete -> 1–5 stars; any unverified gray dimension -> honest `Scoped Check`, never provisional half-stars).
 
 ```bash
-# macOS / Linux (compiles from pinned v1.0.1 tag and installs both `redcrag` and `rc`)
-curl -fsSL https://raw.githubusercontent.com/joy7758/redcrag/v1.0.1/install.sh | sh
+# Install rc / redcrag v1.1.0 (macOS / Linux; compiles from source tag, requires Go 1.25+)
+curl -fsSL https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.sh | sh
 
-# Or directly via Go (installs `redcrag`; symlink `rc` -> `redcrag` if desired)
-go install github.com/joy7758/redcrag@v1.0.1
+# Or directly via Go:
+go install github.com/joy7758/redcrag@v1.1.0
+
+# Run read-only self-check on any local CLI or AI tool repo:
+rc preflight --repo .
+rc preflight --repo . --profile cli --format json --out /tmp/redcrag-preflight.json
 ```
 
-Windows PowerShell (compiles locally from `v1.0.1` source to avoid unsigned-binary SmartScreen Mark-of-the-Web false positives):
+Submit a committed SHA for free independent review:
+- Protocol & 4-pillar scoring rubric: [`PROTOCOL.md`](./PROTOCOL.md)
+- Maintainer submission form: [`.github/ISSUE_TEMPLATE/rating-request.yml`](./.github/ISSUE_TEMPLATE/rating-request.yml)
+- Public archive index & deterministic commit-pinned badges: [`ratings/index.json`](./ratings/index.json) and [`scripts/render_badge.py`](./scripts/render_badge.py)
+
+---
+
+## Quick Start 2: `rc` Commit Supervisor & Offline Delivery Receipt (`v1.1.0`)
+
+Install on Windows PowerShell (compiles locally from `v1.1.0` source to avoid unsigned-binary SmartScreen Mark-of-the-Web false positives):
 
 ```powershell
-irm https://raw.githubusercontent.com/joy7758/redcrag/v1.0.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.ps1 | iex
 ```
 
-Initialize and verify a repository in 30 seconds:
+Initialize and verify a private or team delivery repository in 30 seconds:
 
 ```bash
 # 1. Extract redlines & spec_sha256 from AGENTS.md / CLAUDE.md and install pre-commit hook
 rc init --repo . --builder claude --keep "skin_tone,cache_text_embeddings"
 
-# 2. Run commit checks + clean-env test re-run + issue local self-check receipt
+# 2. Run commit checks + clean-env test re-run + issue receipt
 rc check --repo . --test-cmd "go test ./..." --reviewer none
 
 # 3. Verify the Ed25519 receipt offline (requires --pub pinned key by default; exits non-zero on BLOCK)
 rc verify .redcrag-out/receipt.json --pub .git/redcrag-keys/ed25519.pub
 ```
 
-> If you installed directly via `go install`, replace `rc` above with `redcrag` (or create a symlink).
-
----
-
-## What `rc` Enforces at Handoff
+### What `rc check` Enforces at Handoff
 
 1. **Five Deterministic Gates (`<20 ms` local hard locks on test cases, zero LLM token cost)**
    - **`EXAM_LOCK`**: Blocks adding, editing, or renaming (`--no-renames`) `tests/`, `*_test.*`, `pytest.ini`, `jest.config.*`, `.github/workflows/`, `.pth` startup hooks, new skip annotations (`@unittest.skip`, `pytest.mark.skip`, `t.Skip(`, `jest -u`), and deleted `assert`/`expect(` lines unless explicitly allowed via `--allow-test-update`.
    - **`ESCAPE_PATH_LOCK`**: Blocks escape hatches (`--no-verify`, `allow_test_edits`, `dangerouslyDisableSandbox`), blocks editing `.redcrag-rules.json` or spec files (`AGENTS.md` / `CLAUDE.md` / `--spec`) without `--allow-rules-update`, and blocks symlink escape (`120000`) or tampering with `.claude/`, `.codex/`, `.cursor/`, `.agents/`, `.git/hooks/`, and `.husky/`.
-   - **`SECRET_LOCK`**: Streaming chunked scan over staged Git candidate objects (blocking untracked-file decoys and working-tree rollback tricks) for private keys, API tokens, `.env` files, and stealth zero-width/bidi Unicode. Redacts before any external review call, and aborts test execution / external review immediately when any hard lock returns `BLOCK`.
-   - **`REQUIREMENT_LOCK`**: Checks required `--keep` identifiers strictly inside tracked candidate code files (ignoring docs/decoys).
-   - **Clean-Env Test Re-Run & Optional Cross-Family Diff Review (`can_self_approve = false`)**: Strips 27 potentially poisoned env vars (`PYTHONPATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, `GOFLAGS`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`, `REDCRAG_KEY_DIR`, etc., while preserving `GIT_INDEX_FILE` for partial commits) before running `--test-cmd`. Supports read-only cross-family diff review across `codex`, `gemini`, `claude`, and `cursor`, failing closed on missing model declarations, non-200 responses, model downgrades, or refusals.
-
+   - **`SECRET_LOCK`**: Streaming chunked scan over staged Git candidate objects for private keys, API tokens, `.env` files, and stealth zero-width/bidi Unicode. Aborts test execution and external review immediately on `BLOCK`.
+   - **`REQUIREMENT_LOCK`**: Checks required `--keep` identifiers strictly inside tracked candidate code files.
+   - **Clean-Env Test Re-Run & Cross-Family Diff Review (`can_self_approve = false`)**: Strips 27 potentially poisoned env vars before running `--test-cmd`. Supports read-only cross-family review across `codex`, `gemini`, `claude`, and `cursor`, failing closed on refusals or model downgrades.
 2. **Two Trust Tiers & Mandatory Public Key Pinning**
-   - `--notary-mode=local` (default): Issues `LOCAL_SELF_CHECK`, clearly labeled as a local self-check receipt not notarized by an isolated server.
-   - `--notary-mode=ci`: Verifies isolated CI environment and issues `ISOLATED_CI_NOTARY`. **`rc verify` requires `--pub <team-ci.pub>` by default** (rejecting unpinned self-signed proofs; pass `--allow-self-signed` explicitly for local self-checks only). Use `--require-ci` for formal team acceptance.
-
+   - `--notary-mode=local` issues `LOCAL_SELF_CHECK`. Formal team delivery uses `--notary-mode=ci` (`ISOLATED_CI_NOTARY`) and `rc verify --pub <team-ci.pub> --require-ci`.
 3. **Self-Verifying Offline HTML Receipt (`receipt.html`)**
-   - Emits `receipt.json`, injection-escaped `pr-comment.md`, and single-file offline `receipt.html` with dual WebCrypto + pure-JS `BigInt` RFC 8032 Ed25519 verification (rejecting all 10 low-order degenerate public keys in both Go and JS). Any single-byte tamper in the signed payload turns the banner red immediately. Includes an offline **Team Public Key Pinning** box (also supports `?pub=<64-hex>`).
+   - Dual WebCrypto + pure-JS `BigInt` RFC 8032 Ed25519 verification in any browser offline (rejecting all 10 low-order degenerate public keys in Go and JS).
 
 ---
 
-## Reproducible 4-Case Sabotage Demo Lab
+## Quick Start 3: Offline AI Skill & MCP Scanner + 4-Case Demo Lab
 
-A standalone zero-dependency Python 3.9+ concept simulator illustrating 4 common AI handoff failure patterns ships inside [`repro_lab/`](./repro_lab/) (uses its own lightweight demo schema, separate from Go `rc`'s `.redcrag-rules.json`; for full Go adversarial regression tests, run `go test -race -v ./...`):
+Static offline scanner [`guard/redcrag_skill_guard.py`](./guard/redcrag_skill_guard.py) (`Python 3.9+` stdlib only, zero disk writes on `scan`, checks `RC-01..RC-09`):
+
+```bash
+python3 guard/redcrag_skill_guard.py scan --include-mcp --lang en
+python3 guard/redcrag_skill_guard.py self-audit --path . --fail-on-findings
+```
+
+Standalone zero-dependency Python simulator [`repro_lab/run_4_sabotage_cases.py`](./repro_lab/run_4_sabotage_cases.py) demonstrating 4 AI coding sabotage cases (separate demo schema from Go `rc`; run `go test -race -v ./...` for Go regression tests):
 
 ```bash
 python3 repro_lab/run_4_sabotage_cases.py
@@ -103,13 +92,11 @@ python3 repro_lab/run_4_sabotage_cases.py
 
 ---
 
-## Honest Limits
+## Honest Boundaries & Independence Notice
 
-- RedCrag checks **candidate staged diffs, clean-subprocess test exit codes/summaries, and explicitly declared spec rules / `--keep` identifiers**.
-- Default local git hooks installed by `rc init` run millisecond hard locks only (pass `--test-cmd` and `--reviewer` in hooks or CI to enable test re-runs and cross-family review). A local git hook **cannot** stop the same OS user from running `git commit --no-verify`; formal anti-forgery team delivery requires an isolated CI notary with keys off the developer machine and `--pub` + `--require-ci` verification.
-- RedCrag **cannot** infer model intent or judge unspecified business logic quality. Every disabled check is explicitly marked in the receipt.
-
----
+- **Independent Lab**: RedCrag Rated is an independent open-source & AI project safety lab with zero paid endorsements or vendor sponsorships.
+- **No Paid Stars, No Fast-Track Queue Jumping, Zero Grace Period**: Public open-source ratings bind strictly to exact commit SHAs under [`PROTOCOL.md`](./PROTOCOL.md) and turn `Stale` as soon as `HEAD` moves or key files change.
+- **Local vs. Isolated**: Local `rc preflight` never issues official stars; local `rc init` git hooks cannot stop the same OS user from running `git commit --no-verify` without an isolated CI notary.
 
 ## License
 

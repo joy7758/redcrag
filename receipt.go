@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	RedCragVersion       = "1.0.1"
+	RedCragVersion       = "1.1.0"
 	ReceiptSchemaVersion = "redcrag-receipt/1.0"
 	RulesSchemaVersion   = "redcrag-rules/1.0"
 	TrustTierLocal       = "LOCAL_SELF_CHECK"

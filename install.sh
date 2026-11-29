@@ -4,11 +4,11 @@ set -eu
 echo "==> 红岩 RedCrag (rc / redcrag) 安装引导"
 
 if ! command -v go >/dev/null 2>&1; then
-  echo "错误: 未检测到 Go 工具链。请先安装 Go 1.22+ (https://go.dev/dl/) 后重试。" >&2
+  echo "错误: 未检测到 Go 工具链。请先安装 Go 1.25+ (https://go.dev/dl/) 后重试。" >&2
   exit 1
 fi
 
-REDCRAG_VERSION="${REDCRAG_VERSION:-v1.0.1}"
+REDCRAG_VERSION="${REDCRAG_VERSION:-v1.1.0}"
 
 BIN_DIR="$(go env GOBIN)"
 if [ -z "$BIN_DIR" ]; then

@@ -462,8 +462,8 @@ exit 0
 		t.Fatalf("piped install.sh failed: %v\n%s", runErr, string(out))
 	}
 	logged, _ := os.ReadFile(goLog)
-	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@v1.0.1") {
-		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 @v1.0.1: log=%s", string(logged))
+	if strings.Contains(string(logged), "FORBIDDEN_CWD_BUILD") || !strings.Contains(string(logged), "github.com/joy7758/redcrag@v1.1.0") {
+		t.Fatalf("piped install.sh 试图在诱导目录执行 go build 或未调用远程 @v1.1.0: log=%s", string(logged))
 	}
 }
 

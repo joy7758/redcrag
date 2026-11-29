@@ -11,13 +11,13 @@ Write-Host "    说明: 采用本机 go install / go build 源码编译，不下
 $goCmd = Get-Command go -ErrorAction SilentlyContinue
 if (-not $goCmd) {
     Write-Host "错误: 未检测到 Go 工具链。" -ForegroundColor Red
-    Write-Host "请先安装 Go 1.22+ 后重新运行本脚本:" -ForegroundColor Yellow
+    Write-Host "请先安装 Go 1.25+ 后重新运行本脚本:" -ForegroundColor Yellow
     Write-Host "  winget install GoLang.Go"
     Write-Host "  或访问 https://go.dev/dl/"
     exit 1
 }
 
-$version = if ([string]::IsNullOrWhiteSpace($env:REDCRAG_VERSION)) { "v1.0.1" } else { $env:REDCRAG_VERSION.Trim() }
+$version = if ([string]::IsNullOrWhiteSpace($env:REDCRAG_VERSION)) { "v1.1.0" } else { $env:REDCRAG_VERSION.Trim() }
 
 $gobin = (& go env GOBIN).Trim()
 if ($LASTEXITCODE -ne 0) { throw "go env GOBIN 执行失败" }

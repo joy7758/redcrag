@@ -1,0 +1,80 @@
+name: "RedCrag Rating / Free Re-Test Request"
+description: "Submit an exact committed SHA of an open-source CLI or AI dev tool for free independent RedCrag review (Option A Protocol v1.1)."
+title: "[Rating Request] owner/repo @ short_sha"
+labels: ["rating-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for submitting your repository to **RedCrag Rated** (`redcrag-protocol/1.1`).
+        Please read before submitting:
+        - **Self-check does not issue stars**: Only our isolated independent review issues official stars or `Scoped Check` records.
+        - **No paid fast-tracks, no badge extortion**: Free public review capacity is capped at 2 external repos/week during our initial pilot. Sharing badges or posts on X is 100% optional.
+        - **Zero-grace-period freshness**: Badges bind strictly to your pinned SHA and turn `Stale` immediately when `HEAD` or key files move.
+  - type: input
+    id: repo_url
+    attributes:
+      label: "GitHub Repository URL"
+      description: "Public HTTPS repository URL (only open-source public repos are eligible for public ratings)."
+      placeholder: "https://github.com/owner/repo"
+    validations:
+      required: true
+  - type: input
+    id: commit_sha
+    attributes:
+      label: "Pinned 40-char Commit SHA"
+      description: "Must be a clean, committed SHA on the public repository (uncommitted local trees are rejected)."
+      placeholder: "456ff150afb8fd09fc32db1a0d4d64bd85c505cd"
+    validations:
+      required: true
+  - type: dropdown
+    id: profile
+    attributes:
+      label: "Project Profile"
+      options:
+        - "Profile A: Open-source CLI / Coding Agent / MCP / Dev Tool (Full 4-pillar eligible)"
+        - "Profile B: Pure-text SKILL.md / Prompt Bundle (Scoped supply-chain surface only)"
+    validations:
+      required: true
+  - type: dropdown
+    id: disclosure_track
+    attributes:
+      label: "Disclosure Preference (if first check scores below 4 stars)"
+      description: "Applies to maintainer-submitted requests only. Independent audits are always public."
+      options:
+        - "Private remediation first (only publish after we patch and pass re-test; marked Submitted Review · Post-Remediation)"
+        - "Publish full findings as-is regardless of rating"
+    validations:
+      required: true
+  - type: textarea
+    id: preflight_summary
+    attributes:
+      label: "Paste output from `rc preflight --repo .`"
+      description: "Run `rc preflight --repo .` locally first to catch test skips, missing DO_NOT_TRACK, or install-hook issues before requesting manual review."
+      placeholder: |
+        Repo: my-tool | Profile: cli | Commit: <40-hex> | Dirty: false
+        - Ship Truth: PASS_LOCAL (...)
+        - Claim vs Code: PASS_LOCAL (...)
+        - Outbound Default: PASS_LOCAL (...)
+        - Secrets & Install: PASS_LOCAL (...)
+    validations:
+      required: true
+  - type: textarea
+    id: claims_and_test_cmd
+    attributes:
+      label: "Key README claims & clean test command"
+      description: "List up to 3 concrete README claims you want verified and the reproducible test command."
+      placeholder: |
+        1. Test command: go test ./...
+        2. Claims: README.md#L12 ("Zero telemetry"), README.md#L28 ("Honors DO_NOT_TRACK")
+    validations:
+      required: true
+  - type: checkboxes
+    id: maintainer_ack
+    attributes:
+      label: "Maintainer Confirmation"
+      options:
+        - label: "I confirm I am a maintainer or contributor submitting a public commit, and any relationship/affiliation with RedCrag (if applicable) may be disclosed."
+          required: true
+        - label: "I understand RedCrag will test strictly against `PROTOCOL.md` (no pay-for-stars, no guaranteed score, and badges become Stale as soon as HEAD advances)."
+          required: true
