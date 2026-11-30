@@ -1,0 +1,97 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/aider.svg",
+  "canonical_record_sha256": "f623c830ac657d3ae6a81786fc1e53076e748304c9e46abe7772b73c92585615",
+  "category": "C1 AI Coding Agents",
+  "commit_sha": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "源码核实 PostHog 统计严格在用户确认同意后才启用（analytics.py 第 85 到 99 行），与官方声明一致",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "全仓 0 处 DO_NOT_TRACK 处理，启动默认每 24 小时向 PyPI 查询新版本（运行期抓包未测）",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "官网安装文档第 36 行提供未固定校验和的 curl | sh 管道安装命令",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "只读源码核查未跑沙箱；全仓仅 5 处 Windows 平台差异 @unittest.skipIf，CI 无 continue-on-error",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    }
+  },
+  "evidence_bundle_sha256": "6264f0853b6f302452fabc275805a4ec8d44a38cdd5678adbe1d29e09c6f6946",
+  "evidence_links": [
+    {
+      "label": "PostHog 统计先问再开实现 (aider/analytics.py 第 85 到 108 行)",
+      "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/analytics.py#L85-L108"
+    },
+    {
+      "label": "启动默认查询 PyPI 更新逻辑 (aider/versioncheck.py 第 64 到 78 行)",
+      "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/versioncheck.py#L64-L78"
+    },
+    {
+      "label": "官网管道安装说明 (aider/website/docs/install.md 第 36 行)",
+      "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/website/docs/install.md#L36"
+    }
+  ],
+  "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。源码证实 PostHog 统计需要用户显式同意后才会开启，未发现偷开统计；但全仓未识别 DO_NOT_TRACK、启动默认每 24 小时请求 PyPI 检查更新，且官网安装文档包含 curl | sh 管道命令。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "匿名统计严格先问再开、仅 5 处平台跳测，但启动默认查 PyPI 更新且文档含 curl | sh 安装",
+  "id": "aider-5dc9490",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T11:05:00Z"
+  },
+  "mitigation_cmds": "# 永久关闭统计询问与启动版本检查，并建议通过 pipx 安装\naider --analytics-disable --no-check-update",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile A",
+  "profile_short": "Profile A",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "Aider-AI/aider",
+  "repo_url": "https://github.com/Aider-AI/aider",
+  "short_sha": "5dc9490",
+  "slug": "aider",
+  "stars_snapshot": 50322,
+  "tested_commit_sha": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "tested_month": "2026-11"
+}

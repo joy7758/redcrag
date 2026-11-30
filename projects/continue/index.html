@@ -17,6 +17,7 @@
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { overflow-x: clip; }
     body {
       margin: 0;
       background: var(--bg);
@@ -27,7 +28,7 @@
                         linear-gradient(to bottom, rgba(21,21,27,0.03) 1px, transparent 1px);
       background-size: 28px 28px;
     }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; min-width: 0; }
     .topbar {
       background: var(--ink);
       color: #FFF;
@@ -40,22 +41,25 @@
     }
     .brand { color: var(--yellow); font-weight: 800; letter-spacing: 0.04em; text-decoration: none; }
     .zone1-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-    .crumb { font-size: 13px; color: var(--muted); }
+    .crumb { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
     .crumb a { color: var(--ink); text-decoration: none; font-weight: 600; }
     .back-btn {
       display: inline-block; padding: 7px 14px; background: var(--ink); color: var(--yellow);
       text-decoration: none; font-weight: 700; border-radius: 4px; font-size: 13px;
     }
-    .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 22px; margin-bottom: 18px; }
+    .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 22px; margin-bottom: 18px; min-width: 0; }
     .alert-banner { padding: 14px 16px; border-radius: 6px; margin-bottom: 16px; border-left: 5px solid; font-size: 14px; }
     .alert-revoked { background: #FEF2F2; border-color: #B50600; color: #7F1D1D; }
     .alert-history { background: #F3F4F6; border-color: #232233; color: #15151B; }
     .alert-stale { background: #FFFBEB; border-color: #FF7B00; color: #7C2D12; }
     .header-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; }
-    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; }
-    h2 { margin: 0 0 12px; font-size: 18px; border-left: 4px solid var(--yellow); padding-left: 10px; }
-    h3 { margin: 0 0 8px; font-size: 15px; }
-    .meta-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; color: var(--slate); margin-top: 8px; }
+    .header-top > div { min-width: 0; max-width: 100%; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; overflow-wrap: anywhere; word-break: break-word; }
+    h2 { margin: 0 0 12px; font-size: 18px; border-left: 4px solid var(--yellow); padding-left: 10px; overflow-wrap: anywhere; word-break: break-word; }
+    h3 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; word-break: break-word; }
+    p, a, code { overflow-wrap: anywhere; word-break: break-word; }
+    pre, img, svg { max-width: 100%; }
+    .meta-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; color: var(--slate); margin-top: 8px; overflow-wrap: anywhere; word-break: break-word; }
     .meta-grid code { background: #F3F4F6; padding: 2px 6px; border-radius: 3px; font-family: var(--mono); }
     .status-pill { display: inline-block; padding: 6px 12px; border-radius: 4px; font-weight: 700; font-size: 13px; }
     .status-live { background: var(--ink); color: var(--yellow); border: 1px solid var(--yellow); }
@@ -68,26 +72,27 @@
       font-weight: 700; padding: 7px 14px; border-radius: 4px; font-size: 13px; text-decoration: none; display: inline-block;
     }
     .btn-dark { background: var(--ink); color: #FFF; }
-    .headline-box { background: #FFFDF0; border: 1px solid #F2D849; padding: 14px 16px; border-radius: 6px; font-size: 16px; font-weight: 600; margin-bottom: 16px; }
+    .headline-box { background: #FFFDF0; border: 1px solid #F2D849; padding: 14px 16px; border-radius: 6px; font-size: 16px; font-weight: 600; margin-bottom: 16px; overflow-wrap: anywhere; word-break: break-word; }
     .dim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
-    .dim-card { border: 1px solid var(--line); border-top: 4px solid var(--dim-color); border-radius: 6px; padding: 14px; background: #FFF; }
+    .dim-card { border: 1px solid var(--line); border-top: 4px solid var(--dim-color); border-radius: 6px; padding: 14px; background: #FFF; min-width: 0; }
     .dim-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 700; }
     .dim-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
     pre { background: var(--ink); color: #F9FAFB; padding: 14px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 13px; }
-    .ev-row { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .ev-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .ev-row > div { min-width: 0; max-width: 100%; }
     .ev-row:last-child { border-bottom: none; }
     .ev-badge { color: #FFF; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
     .static-supplement { margin-top: 16px; padding: 14px; background: #F8FAFC; border: 1px dashed #94A3B8; border-radius: 6px; }
     .muted-note { color: var(--muted); font-size: 13px; }
     .runtime-strip { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; margin: 12px 0; padding: 10px 12px; background: #F3F4F6; border-radius: 4px; }
     .ledger-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-top: 12px; }
-    .ledger-cell { border: 1px solid var(--line); border-radius: 4px; padding: 10px; background: #FAFAFA; }
+    .ledger-cell { border: 1px solid var(--line); border-radius: 4px; padding: 10px; background: #FAFAFA; min-width: 0; }
     .ledger-cell .k { font-size: 12px; color: var(--muted); display: block; }
     .ledger-cell .v { font-size: 16px; font-weight: 800; font-family: var(--mono); }
     .peer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
     .peer-card {
       display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line);
-      border-radius: 6px; text-decoration: none; color: var(--ink); background: #FFF;
+      border-radius: 6px; text-decoration: none; color: var(--ink); background: #FFF; min-width: 0;
     }
     .peer-card:hover { border-color: var(--ink); background: #FFFDF5; }
     .peer-repo { font-weight: 800; font-size: 14px; }
@@ -97,6 +102,13 @@
     .hash-table { font-family: var(--mono); font-size: 12px; word-break: break-all; background: #F3F4F6; padding: 12px; border-radius: 6px; }
     .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
     .copy-feedback { font-size: 12px; color: #16B364; font-weight: 700; }
+    @media (max-width: 480px) {
+      .wrap { padding: 16px 12px 48px; }
+      .panel { padding: 14px; }
+      h1 { font-size: 22px; }
+      .dim-grid, .peer-grid { grid-template-columns: 1fr; }
+      .ledger-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
   </style>
 </head>
 <body>
@@ -188,9 +200,9 @@
       <p>原项目已在 GitHub 标为归档只读，且 2.0 架构中确实删掉了 PostHog 和 Sentry；问题是老测试集里有多达 52 处直接 skip，CLI 安装脚本里还用 curl 下载后直接丢给 bash，再嵌套下载另一个远端脚本执行。建议直接下载官方编译好的压缩包并核对哈希，不要用一键安装脚本；本轮仅基于锁定源码局部核查，暂未正式定级。</p>
       <p class="muted-note">快照边界声明：本页仅反映上述锁定 40 位 Commit SHA 在受控环境下的核查结果，不代表上游后续新提交。无独立原始计数证明的指标一律标为 UNKNOWN。</p>
       <div class="ledger-grid">
-        <div class="ledger-cell"><span class="k">已核查总仓数</span><span class="v">7</span></div>
+        <div class="ledger-cell"><span class="k">已核查总仓数</span><span class="v">15</span></div>
         <div class="ledger-cell"><span class="k">4/4 待公证仓</span><span class="v">2</span></div>
-        <div class="ledger-cell"><span class="k">局部/静态未评级</span><span class="v">5</span></div>
+        <div class="ledger-cell"><span class="k">局部/静态未评级</span><span class="v">13</span></div>
         <div class="ledger-cell"><span class="k">正式公证签发</span><span class="v">0</span></div>
         <div class="ledger-cell"><span class="k">外部申请数</span><span class="v">UNKNOWN</span></div>
         <div class="ledger-cell"><span class="k">首次达标率</span><span class="v">UNKNOWN</span></div>
@@ -201,7 +213,7 @@
     <!-- Zone 7 -->
     <section class="panel" aria-label="Peer Comparison and Version History">
       <h2>Zone 7 · 同批横向对比带与版本历史</h2>
-      <div class="peer-grid"><a class="peer-card" href="../fzf/index.html">  <span class="peer-repo">junegunn/fzf</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../llm/index.html">  <span class="peer-repo">simonw/llm</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../oil-ui/index.html">  <span class="peer-repo">oil-oil/oil-ui</span>  <span class="peer-cat">C5 Agent Skills</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../cline/index.html">  <span class="peer-repo">cline/cline</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../browser-use/index.html">  <span class="peer-repo">browser-use/browser-use</span>  <span class="peer-cat">C4 Agent Frameworks</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../gemini-cli/index.html">  <span class="peer-repo">google-gemini/gemini-cli</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a></div>
+      <div class="peer-grid"><a class="peer-card" href="../fzf/index.html">  <span class="peer-repo">junegunn/fzf</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../llm/index.html">  <span class="peer-repo">simonw/llm</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../oil-ui/index.html">  <span class="peer-repo">oil-oil/oil-ui</span>  <span class="peer-cat">C5 Agent Skills</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../cline/index.html">  <span class="peer-repo">cline/cline</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../browser-use/index.html">  <span class="peer-repo">browser-use/browser-use</span>  <span class="peer-cat">C4 Agent Frameworks</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../gemini-cli/index.html">  <span class="peer-repo">google-gemini/gemini-cli</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../ripgrep/index.html">  <span class="peer-repo">BurntSushi/ripgrep</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../jq/index.html">  <span class="peer-repo">jqlang/jq</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../uv/index.html">  <span class="peer-repo">astral-sh/uv</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../fd/index.html">  <span class="peer-repo">sharkdp/fd</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../codex/index.html">  <span class="peer-repo">openai/codex</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../opencode/index.html">  <span class="peer-repo">anomalyco/opencode</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../chrome-devtools-mcp/index.html">  <span class="peer-repo">ChromeDevTools/chrome-devtools-mcp</span>  <span class="peer-cat">C4 Agent Frameworks</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../aider/index.html">  <span class="peer-repo">Aider-AI/aider</span>  <span class="peer-cat">C1 AI Coding Agents</span>  <span class="peer-status">Scoped Check（未评级）</span></a></div>
       
     </section>
 

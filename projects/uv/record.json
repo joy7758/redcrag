@@ -1,0 +1,101 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/uv.svg",
+  "canonical_record_sha256": "a68e33bd62bf203aed3bcd69835479463eecccc3b2a49542c2e6d66aee68b114",
+  "category": "C2 Terminal CLIs",
+  "commit_sha": "aa1009661d93ac6ef143afe8c05897cb8335426f",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "文档清楚写明了独立安装器自更新与包管理器禁用自更新的边界，未发现隐藏遥测",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "源码未检出产品遥测上报（测试中出现的相关字样属依赖解析夹具），支持 UV_OFFLINE=1（运行期抓包未测）",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "首页 README 第 50 行与安装文档主打未固定校验和的 curl | sh 管道安装",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "只读源码核查未跑沙箱；全仓仅 5 处带明确原因的 #[ignore] 跳测，CI 无 continue-on-error",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "cli",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    }
+  },
+  "evidence_bundle_sha256": "3ebc4c54eb1a46f2463b61d9e8567827c61340b9b7b0d3a2639e82088b1d03c7",
+  "evidence_links": [
+    {
+      "label": "首页一键管道安装命令 (README.md 第 50 行)",
+      "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/README.md#L50"
+    },
+    {
+      "label": "MIT / Apache-2.0 双许可声明 (README.md 第 308 到 316 行)",
+      "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/README.md#L308-L316"
+    },
+    {
+      "label": "自更新行为与禁用说明 (docs/getting-started/installation.md 第 163 行)",
+      "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/docs/getting-started/installation.md#L163"
+    },
+    {
+      "label": "跳测注释示例 (crates/uv-keyring/src/secret_service.rs 第 770 行)",
+      "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/crates/uv-keyring/src/secret_service.rs#L770"
+    }
+  ],
+  "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。源码未发现产品级遥测或埋点，支持 UV_OFFLINE=1 离线运行；主要扣分点在于首页 README 与安装文档主推未固定校验和的 curl | sh 管道安装，建议改用系统包管理器或校验 Release 包；当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "源码未发现产品遥测且仅 5 处有因跳测，但首页主打未校验哈希的 curl | sh 管道安装",
+  "id": "uv-aa10096",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "MIT OR Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T11:05:00Z"
+  },
+  "mitigation_cmds": "# 优先通过 brew 等系统包管理器安装以避开 curl | sh 并关闭自更新\nexport UV_OFFLINE=1\nexport UV_UNMANAGED_INSTALL=\"/usr/local/bin\"",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile A",
+  "profile_short": "Profile A",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "astral-sh/uv",
+  "repo_url": "https://github.com/astral-sh/uv",
+  "short_sha": "aa10096",
+  "slug": "uv",
+  "stars_snapshot": 92758,
+  "tested_commit_sha": "aa1009661d93ac6ef143afe8c05897cb8335426f",
+  "tested_month": "2026-11"
+}
