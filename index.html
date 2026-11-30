@@ -1764,6 +1764,58 @@
     }
     .traffic-detail-card h4 { margin: 0 0 8px; font-size: 16px; color: var(--ink-1); }
 
+    /* V3 Pagination & Fail-Closed Verification Banners */
+    .pagination-bar {
+      max-width: 1120px;
+      margin: 16px auto 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .pagination-bar[hidden] { display: none; }
+    .pagination-btn {
+      padding: 7px 14px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-pill);
+      background: #ffffff;
+      color: var(--ink-1);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .pagination-btn:hover:not(:disabled) { background: var(--yellow); border-color: var(--yellow); }
+    .pagination-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .pagination-meta { font-size: 13px; color: var(--ink-muted); font-family: var(--font-mono); }
+    .catalog-alert-banner {
+      max-width: 780px;
+      margin: 8px auto;
+      padding: 18px 20px;
+      border-radius: var(--radius-md);
+      border: 1px solid #e2b4b4;
+      background: #fff5f5;
+      color: #7f1d1d;
+      text-align: left;
+      font-size: 13.5px;
+      line-height: 1.6;
+    }
+    .catalog-alert-banner.is-offline {
+      border-color: #e5d283;
+      background: #fffbeb;
+      color: #4a3800;
+    }
+    .catalog-alert-banner strong { display: block; margin-bottom: 6px; font-size: 14.5px; }
+    .pd-loading-box, .pd-error-box {
+      margin: 16px 0;
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      font-size: 13.5px;
+      line-height: 1.6;
+    }
+    .pd-loading-box { background: var(--bg-canvas); border: 1px solid var(--line); color: var(--ink-2); }
+    .pd-error-box { background: #fff5f5; border: 1px solid #e2b4b4; color: #7f1d1d; }
+
     /* Responsive Breakpoints */
     @media (max-width: 980px) {
       .header-search { max-width: 340px; }
@@ -1957,9 +2009,10 @@
       </div>
 
       <div class="carousel-dots" id="carousel-dots" aria-label="卡片分页指示"></div>
+      <div class="pagination-bar" id="showcase-pagination" hidden aria-label="实测卡片列表分页"></div>
 
       <div class="ratings-cta-wrap">
-        <button class="btn-yellow" id="btn-view-all-ratings" type="button" aria-expanded="false">查看全部 7 项对比矩阵</button>
+        <button class="btn-yellow" id="btn-view-all-ratings" type="button" aria-expanded="false">查看全部对比矩阵</button>
       </div>
 
       <!-- Plan C Slide-Over Detail Drawer (opens on card/matrix click or #project-<slug> / #rating-<id>) -->
@@ -2005,6 +2058,7 @@
               <tbody id="ratings-matrix-body"></tbody>
             </table>
           </div>
+          <div class="pagination-bar" id="matrix-pagination" hidden aria-label="对比矩阵分页"></div>
         </div>
       </div>
     </section>
@@ -2410,7 +2464,8 @@
   <!-- REDCRAG_RATINGS_DATA_START -->
 <script id="redcrag-ratings-json" type="application/json">
 {
-  "schema_version": "redcrag-ratings-index/2.0",
+  "schema_version": "redcrag-site-bootstrap/3.0",
+  "index_schema_version": "redcrag-ratings-index/2.0",
   "protocol_version": "redcrag-protocol/1.3",
   "release_phase": "p0_archive",
   "updated_at": "2026-11-30",
@@ -2424,2143 +2479,12 @@
     "self_control_can_self_approve": false,
     "note_zh": "第 1 至 2 批累计查了 15 个热门开源与 AI 项目。fzf 和 llm 已跑完 4 项真机沙箱实测并进入待独立公证状态，oil-ui 为局部混合核查，其余 12 个为锁定源码静态实证（未正式定级）；全部结论均有源码或容器原件兜底，当前仅公开 P0 只读归档证据，未展示正式星级。"
   },
-  "historical_records": [],
-  "records": [
-    {
-      "id": "fzf-ed173e7",
-      "slug": "fzf",
-      "repo": "junegunn/fzf",
-      "repo_url": "https://github.com/junegunn/fzf",
-      "commit_sha": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
-      "tested_commit_sha": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
-      "short_sha": "ed173e7",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT",
-      "stars_snapshot": 84639,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "MARGINAL",
-          "short": "断网真机实跑 143 项测试全部通过；只有 2 项被跳过（1 项旧版弃用测试，1 项仅限 Windows 运行）"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "short": "官网和 README 怎么写，代码就怎么跑，没有藏私货"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "short": "装完运行全程不连外网、不发统计数据，退出后也没有后台残留程序"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "short": "没有可疑安装脚本，也没乱翻本机密码和密钥文件"
-        }
-      },
-      "computed_candidate_stars": 3,
-      "official_stars": null,
-      "rating_mode": "pending_notary_signature",
-      "notary_attestation": {
-        "status": "pending_notary_signoff"
-      },
-      "evidence_bundle_sha256": "98e20721f9210a48597ec0f907f1c938acfcf9af2db31889cda3f6132dffed63",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/fzf.svg",
-      "headline_zh": "装上就能放心用的命令行标杆：断网不偷发任何数据，143 项核心测试实跑全绿，唯一扣分是有 1 条旧测试长期跳过",
-      "evidence_links": [
-        {
-          "label": "跳过的测试源码位置 (src/terminal_test.go 第 337 到 379 行)",
-          "url": "https://github.com/junegunn/fzf/blob/ed173e71e44b2a5fa6264ecf232a153dee6994d0/src/terminal_test.go#L337-L379"
-        },
-        {
-          "label": "本次锁定检查的代码版本 (ed173e7)",
-          "url": "https://github.com/junegunn/fzf/tree/ed173e71e44b2a5fa6264ecf232a153dee6994d0/src"
-        }
-      ],
-      "fair_note": "本次在断网 Linux 沙箱里用源码重新编译并实跑了全部测试（143 项通过、2 项跳过），没有发现偷传数据或偷读本地密钥的行为。唯一小瑕疵是 TestWindowsCommands 这条标记为 Deprecated 的老测试被直接跳过，所以测真伪这一项评为要注意；本轮仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 不用改任何设置，默认就不发任何统计数据\n./fzf --version",
-      "canonical_record_sha256": "72847e869dbc2b307c9139c945a4a70e99f63d955e4f72bca0b7991e7ce9b4b5",
-      "pending_signing_payload_sha256": "1d0e728152bdcfc20533336ac54b6f05e705b94c7e08a67a96b96622a1054a89",
-      "assessment_track": "dynamic_full",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "MARGINAL",
-          "source": "container_dynamic"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        }
-      },
-      "preview_stars": 3,
-      "runtime_summary": {
-        "runner_kind": "go_test_json",
-        "suite_id": "fzf_go_test_full",
-        "protocol_clause": "redcrag-protocol/1.2 §2.1-A",
-        "external_per_case_exec_proof_status": "confirmed_out_of_process",
-        "passed": 143,
-        "failed": 0,
-        "skipped": 2,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {
-          "d2_install": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_a": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_b": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_discovery": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_compile": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_exec": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "llm-46f0461",
-      "slug": "llm",
-      "repo": "simonw/llm",
-      "repo_url": "https://github.com/simonw/llm",
-      "commit_sha": "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f",
-      "tested_commit_sha": "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f",
-      "short_sha": "46f0461",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 12864,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "short": "断网沙箱里实跑了 1,598 项自带测试，有 91 项失败、254 项报错（退出码 1）"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "short": "文档说只在你调大模型插件时才联网，实测确实如此"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "short": "装完打开命令行完全不偷偷发数据，退出也没留下后台进程"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "short": "离线安装干干净净，7 轮监测都没发现它偷读本地密钥文件"
-        }
-      },
-      "computed_candidate_stars": 2,
-      "official_stars": null,
-      "rating_mode": "pending_notary_signature",
-      "notary_attestation": {
-        "status": "pending_notary_signoff"
-      },
-      "evidence_bundle_sha256": "5c72280cfb0d1a1178e073b0c06bed8fa53635762ad1e3f3377f2dd961e879e8",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/llm.svg",
-      "headline_zh": "平时不偷偷联网也不翻你密钥，但自带的 1,598 项测试在离线沙箱里大面积跑挂（91 失败 + 254 报错）",
-      "evidence_links": [
-        {
-          "label": "检查测试框架钩子源码 (tests/conftest.py 第 15 到 18 行)",
-          "url": "https://github.com/simonw/llm/blob/46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f/tests/conftest.py#L15-L18"
-        },
-        {
-          "label": "本次锁定检查的代码版本 (46f0461)",
-          "url": "https://github.com/simonw/llm/tree/46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f"
-        }
-      ],
-      "fair_note": "在断网容器里跑了完整的 pytest 测试并做了联网抓包。好消息是默认运行干干净净、零偷偷发包、也不乱翻 SSH 和云密钥；扣分在于自带测试集在断网标准环境下有大量用例依赖外部条件或失败，所以测试真不真这一项给红灯有问题；本轮仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 默认不会偷偷联网，可先查看版本和本机密钥存放位置再加模型插件\npython -m llm --version \u0026\u0026 python -m llm keys path",
-      "canonical_record_sha256": "92fba236e0d27edb42e7f4ea293bda26343917339cf12cf6476e44df3afd7666",
-      "assessment_track": "dynamic_full",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "source": "container_dynamic"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        }
-      },
-      "preview_stars": 2,
-      "pending_signing_payload_sha256": "bffde298de83d9341e564aa8d1c0cc6510f9c3ef321b383e0c88a103f941c34c",
-      "runtime_summary": {
-        "runner_kind": "pytest_junit",
-        "suite_id": "llm_pytest_full",
-        "protocol_clause": "redcrag-protocol/1.2 §2.1-B",
-        "external_per_case_exec_proof_status": "unavailable_same_interpreter_process",
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": {
-          "collected_count": 1598,
-          "exit_code": 1,
-          "tests": 1598,
-          "failures": 91,
-          "errors": 254,
-          "skipped": 0
-        },
-        "runs_summary": {
-          "d2_install": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_a": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_b": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_canary_pos": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_canary_neg": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_discovery": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_exec": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "oil-ui-82464b1",
-      "slug": "oil-ui",
-      "repo": "oil-oil/oil-ui",
-      "repo_url": "https://github.com/oil-oil/oil-ui",
-      "commit_sha": "82464b1ef8ff41808497642dba5342852ced70ae",
-      "tested_commit_sha": "82464b1ef8ff41808497642dba5342852ced70ae",
-      "short_sha": "82464b1",
-      "tested_month": "2026-11",
-      "category": "C5 Agent Skills",
-      "ecosystem": "skill",
-      "profile": "Profile B",
-      "profile_short": "Profile B",
-      "license": "MIT",
-      "stars_snapshot": 4090,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "short": "沙箱一共扫出 313 项测试，实际只跑了 209 项，有 118 项整类被跳过（主要是浏览器类测试条件没满足）"
-        },
-        "claim_vs_code": {
-          "state": "MARGINAL",
-          "short": "技能文件第 38 行会让 AI 去调 api.oiloil.org 的收费生图客户端，但开源项目首页 README 没说明这件事"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "short": "把默认检查更新的脚本放进假电脑里跑，没有偷偷对外发包或留后台进程"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "安装检查时预编译往只读目录写文件报错退出，不过没发现偷读本地密钥或藏后门"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "7c9ba3cdf642ddbfcf5687a937cf34685af605e023c83402f5eb39afd655633f",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/oil-ui.svg",
-      "headline_zh": "技能说明会让 AI 去探针外部生图付费接口但开源首页没挑明；313 项测试有 118 项跳过，装前先设好环境变量关闭更新检查",
-      "evidence_links": [
-        {
-          "label": "技能文档引导生图脚本位置 (SKILL.md 第 38 行)",
-          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/SKILL.md#L38"
-        },
-        {
-          "label": "调用 api.oiloil.org 的客户端源码 (scripts/oiloil-image.mjs)",
-          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/scripts/oiloil-image.mjs#L1-L69"
-        },
-        {
-          "label": "中文说明里的收费与版本对照表 (README.zh-CN.md 第 117 行)",
-          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/README.zh-CN.md#L117"
-        }
-      ],
-      "fair_note": "仅针对公开 MIT 协议版本（82464b1）测试：沙箱里扫出 313 项测试，实际跑了 209 项，118 项被跳过；检查更新脚本实测不会偷传外网，但技能文档 SKILL.md 第 38 行写了要去调用 api.oiloil.org 的收费积分脚本，MIT 主 README 里没有提前写明，所以言行一致这一项给橙灯要注意；本轮仅基于局部与混合范围核查，暂未正式定级。",
-      "mitigation_cmds": "# 如果只想本地跑工具不想联网查更新，使用前先执行这一行\nexport OIL_NO_UPDATE_CHECK=1",
-      "canonical_record_sha256": "4ba2865f17a2c8901c202b28a073aa70c72cb5c4a671bf9f023b707e652cc66f",
-      "assessment_track": "hybrid_dynamic_static",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "source": "container_dynamic"
-        },
-        "claim_vs_code": {
-          "state": "MARGINAL",
-          "source": "container_dynamic"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "container_dynamic"
-        },
-        "secrets_and_install": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 2,
-      "runtime_summary": {
-        "runner_kind": "python_unittest",
-        "suite_id": "oil_ui_unittest_all",
-        "protocol_clause": "redcrag-protocol/1.2 §2.1-C",
-        "external_per_case_exec_proof_status": "unavailable_same_interpreter_process",
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": {
-          "discovered_test_ids": [
-            "test_build_explorer.ExplorerBuildTests.test_brand_assets_and_edition_survive_relocation",
-            "test_build_explorer.ExplorerBuildTests.test_browser_language_fallback_and_copied_sentence",
-            "test_build_explorer.ExplorerBuildTests.test_catalog_auto_detects_sibling_catalog_html_for_image_candidates",
-            "test_build_explorer.ExplorerBuildTests.test_catalog_explicit_local_html_and_https_url",
-            "test_build_explorer.ExplorerBuildTests.test_catalog_false_or_null_disables_auto_detect_and_html_omits_catalog",
-            "test_build_explorer.ExplorerBuildTests.test_catalog_rejects_unsafe_protocols_missing_files_and_invalid_types",
-            "test_build_explorer.ExplorerBuildTests.test_csp_is_inserted_in_actual_head_not_a_comment",
-            "test_build_explorer.ExplorerBuildTests.test_css_imports_resolve_relative_to_each_stylesheet",
-            "test_build_explorer.ExplorerBuildTests.test_css_sources_are_checked_in_styles_and_inline_attributes",
-            "test_build_explorer.ExplorerBuildTests.test_default_viewports_and_narrow_native_canvas_fitting",
-            "test_build_explorer.ExplorerBuildTests.test_directory_and_multiple_html_files_build_without_manifest",
-            "test_build_explorer.ExplorerBuildTests.test_duplicate_identifier_and_invalid_colors",
-            "test_build_explorer.ExplorerBuildTests.test_every_manifest_problem_is_reported_in_one_pass",
-            "test_build_explorer.ExplorerBuildTests.test_existing_output_is_preserved_and_force_is_explicit",
-            "test_build_explorer.ExplorerBuildTests.test_help_shows_a_complete_example",
-            "test_build_explorer.ExplorerBuildTests.test_image_candidates_fit_natural_dimensions_unless_native_viewport_is_set",
-            "test_build_explorer.ExplorerBuildTests.test_img_srcset_keeps_src_or_takes_the_widest_candidate",
-            "test_build_explorer.ExplorerBuildTests.test_interactive_html_runs_inline_scripts_only_when_asked",
-            "test_build_explorer.ExplorerBuildTests.test_interface_strings_are_complete_and_centralized",
-            "test_build_explorer.ExplorerBuildTests.test_invalid_lang_preserves_existing_output",
-            "test_build_explorer.ExplorerBuildTests.test_invalid_native_viewports_report_received_values_and_preserve_output",
-            "test_build_explorer.ExplorerBuildTests.test_invalid_resource_keeps_prior_output_even_with_force",
-            "test_build_explorer.ExplorerBuildTests.test_lang_is_optional_and_preserved_when_explicit",
-            "test_build_explorer.ExplorerBuildTests.test_live_candidates_accept_only_local_dev_servers",
-            "test_build_explorer.ExplorerBuildTests.test_local_assets_outside_manifest_are_embedded_and_protected",
-            "test_build_explorer.ExplorerBuildTests.test_local_stylesheets_and_scripts_are_inlined",
-            "test_build_explorer.ExplorerBuildTests.test_metadata_cannot_close_script",
-            "test_build_explorer.ExplorerBuildTests.test_minimal_manifest_needs_only_source_and_uses_title",
-            "test_build_explorer.ExplorerBuildTests.test_missing_and_malformed_manifests_say_what_to_do",
-            "test_build_explorer.ExplorerBuildTests.test_missing_or_unclosed_head_is_completed_before_csp",
-            "test_build_explorer.ExplorerBuildTests.test_missing_outside_source_and_overwriting_inputs_are_rejected",
-            "test_build_explorer.ExplorerBuildTests.test_native_viewport_errors_are_collected_with_other_manifest_problems",
-            "test_build_explorer.ExplorerBuildTests.test_native_viewport_formats_are_normalized_and_equivalent",
-            "test_build_explorer.ExplorerBuildTests.test_native_viewport_inheritance_override_and_identity",
-            "test_build_explorer.ExplorerBuildTests.test_native_windows_resource_paths_accept_slashes_and_reserved_characters",
-            "test_build_explorer.ExplorerBuildTests.test_nested_documents_are_rejected_before_replacing_output",
-            "test_build_explorer.ExplorerBuildTests.test_only_one_baseline",
-            "test_build_explorer.ExplorerBuildTests.test_output_defaults_to_a_file_beside_the_manifest",
-            "test_build_explorer.ExplorerBuildTests.test_outside_candidate_source_is_accepted_and_protected",
-            "test_build_explorer.ExplorerBuildTests.test_palette_extracts_hex_colors_from_descriptions_and_other_shapes",
-            "test_build_explorer.ExplorerBuildTests.test_palette_without_any_complete_hex_color_has_copyable_fix",
-            "test_build_explorer.ExplorerBuildTests.test_portable_single_file_and_html_payload",
-            "test_build_explorer.ExplorerBuildTests.test_relative_local_assets_are_embedded",
-            "test_build_explorer.ExplorerBuildTests.test_remote_and_missing_resources_report_exact_reference_and_fix",
-            "test_build_explorer.ExplorerBuildTests.test_rendered_catalog_link_visibility_and_protocol_guard",
-            "test_build_explorer.ExplorerBuildTests.test_rendered_image_explorer_avoids_letterbox_badge_collision_and_title_clipping",
-            "test_build_explorer.ExplorerBuildTests.test_rendered_inlined_assets_and_completed_head_work_offline",
-            "test_build_explorer.ExplorerBuildTests.test_rendered_interfaces_do_not_mix_languages",
-            "test_build_explorer.ExplorerBuildTests.test_rendered_native_viewports_fit_cards_loupe_and_actual_size",
-            "test_build_explorer.ExplorerBuildTests.test_resource_examples_in_text_comments_and_scripts_stay_unchanged",
-            "test_build_explorer.ExplorerBuildTests.test_resource_size_limits_preserve_output_and_allow_the_boundary",
-            "test_build_explorer.ExplorerBuildTests.test_resource_spelling_variants_are_embedded",
-            "test_build_explorer.ExplorerBuildTests.test_serve_accepts_command_and_optional_absolute_cwd_and_local_url",
-            "test_build_explorer.ExplorerBuildTests.test_serve_cwd_must_be_an_absolute_path",
-            "test_build_explorer.ExplorerBuildTests.test_serve_is_embedded_unchanged_without_script_escape",
-            "test_build_explorer.ExplorerBuildTests.test_serve_requires_a_nonempty_string_command",
-            "test_build_explorer.ExplorerBuildTests.test_serve_url_must_be_local_http_or_https",
-            "test_build_explorer.ExplorerBuildTests.test_shell_connections_allow_only_this_rounds_candidate_origins",
-            "test_build_explorer.ExplorerBuildTests.test_shell_secondary_text_meets_body_contrast",
-            "test_build_explorer.ExplorerBuildTests.test_single_problem_reads_as_one_sentence",
-            "test_build_explorer.ExplorerBuildTests.test_source_filesystem_paths_and_text_newlines_keep_existing_behavior",
-            "test_build_explorer.ExplorerBuildTests.test_static_image_embedded_and_content_changes_identity",
-            "test_build_explorer.ExplorerBuildTests.test_text_and_preserved_script_are_not_css_resources",
-            "test_build_explorer.ExplorerBuildTests.test_url_candidates_without_serve_warn_but_still_build",
-            "test_check_update.CheckUpdateTest.test_auto_update_can_be_turned_off",
-            "test_check_update.CheckUpdateTest.test_checks_versions_again_after_ten_minutes",
-            "test_check_update.CheckUpdateTest.test_cli_errors_have_specific_recovery_commands_in_both_languages",
-            "test_check_update.CheckUpdateTest.test_cli_network_errors_are_silent_and_retry_after_an_hour",
-            "test_check_update.CheckUpdateTest.test_companion_install_needs_login_and_backs_off_after_failure",
-            "test_check_update.CheckUpdateTest.test_companion_names_from_server_are_validated",
-            "test_check_update.CheckUpdateTest.test_default_check_never_executes_the_updater_or_changes_the_skill",
-            "test_check_update.CheckUpdateTest.test_download_timeout_passes_timeout_env_surfaces_notice_and_retries_on_change",
-            "test_check_update.CheckUpdateTest.test_english_success_and_manual_notice",
-            "test_check_update.CheckUpdateTest.test_explicit_update_pins_cli_and_filters_unrelated_secrets",
-            "test_check_update.CheckUpdateTest.test_failed_update_falls_back_to_notice",
-            "test_check_update.CheckUpdateTest.test_free_skill_ignores_companions",
-            "test_check_update.CheckUpdateTest.test_free_skill_updates_without_login",
-            "test_check_update.CheckUpdateTest.test_installations_share_versions_but_not_cooldowns_or_notices",
-            "test_check_update.CheckUpdateTest.test_launcher_runs_when_only_python_is_available",
-            "test_check_update.CheckUpdateTest.test_legacy_shared_failure_does_not_block_an_installation",
-            "test_check_update.CheckUpdateTest.test_logged_in_paid_skill_updates_itself",
-            "test_check_update.CheckUpdateTest.test_login_or_config_change_allows_immediate_retry",
-            "test_check_update.CheckUpdateTest.test_manual_command_targets_absolute_path_and_handles_shell_characters",
-            "test_check_update.CheckUpdateTest.test_missing_companion_is_offered_then_installed_on_request",
-            "test_check_update.CheckUpdateTest.test_missing_or_old_node_and_missing_npx_do_not_count_as_attempts",
-            "test_check_update.CheckUpdateTest.test_missing_python_warns_once_and_recovery_resets_the_reminder",
-            "test_check_update.CheckUpdateTest.test_non_chinese_locales_get_english",
-            "test_check_update.CheckUpdateTest.test_npm_network_errors_are_silent_without_json",
-            "test_check_update.CheckUpdateTest.test_offline_with_stale_cache_is_silent_and_fetch_retries_later",
-            "test_check_update.CheckUpdateTest.test_paid_skill_without_login_only_notifies_once_a_day",
-            "test_check_update.CheckUpdateTest.test_python2_is_not_used_and_disabled_or_development_launcher_is_silent",
-            "test_check_update.CheckUpdateTest.test_reauthorization_and_environment_token_change_clear_failed_cooldown",
-            "test_check_update.CheckUpdateTest.test_remote_release_notes_are_not_printed_or_cached",
-            "test_check_update.CheckUpdateTest.test_repairing_dependency_after_a_failed_attempt_allows_immediate_retry",
-            "test_check_update.CheckUpdateTest.test_silent_when_up_to_date_offline_disabled_or_in_a_checkout",
-            "test_check_update.CheckUpdateTest.test_skill_update_mentions_and_installs_missing_companion",
-            "test_curate_media.CurateMediaTests.test_all_kinds_and_no_false_blueprints",
-            "test_curate_media.CurateMediaTests.test_batch_fetch_maps_integrity_sheet_credits_and_no_overwrite",
-            "test_curate_media.CurateMediaTests.test_cache_replace_retries_busy_files_and_preserves_cache_on_failure",
-            "test_curate_media.CurateMediaTests.test_concurrent_searches_merge_cache_without_reassigning_refs",
-            "test_curate_media.CurateMediaTests.test_corrupt_image_and_md5_rejected_before_delivery",
-            "test_curate_media.CurateMediaTests.test_direct_url_partial_failure_and_limit",
-            "test_curate_media.CurateMediaTests.test_explicit_file_and_missing_ref",
-            "test_curate_media.CurateMediaTests.test_failed_video_rendition_falls_back_without_losing_reason",
-            "test_curate_media.CurateMediaTests.test_fetch_resolves_cache_in_target_dir_or_parent_when_cwd_changes",
-            "test_curate_media.CurateMediaTests.test_help_and_actionable_argument_errors",
-            "test_curate_media.CurateMediaTests.test_japan_and_rijks_records_and_colbase_fallback",
-            "test_curate_media.CurateMediaTests.test_map_selection_video_renditions_and_animation_filter",
-            "test_curate_media.CurateMediaTests.test_missing_tools_keep_download_and_report_unfinished_sheet",
-            "test_curate_media.CurateMediaTests.test_off_subject_filtered_uses_sorted_and_queries_combined",
-            "test_curate_media.CurateMediaTests.test_preview_escapes_text_and_reports_dimensions",
-            "test_curate_media.CurateMediaTests.test_refs_survive_other_searches_and_texture_is_downloadable",
-            "test_curate_media.CurateMediaTests.test_relevance_rights_and_pixel_facts",
-            "test_curate_media.CurateMediaTests.test_search_sheet_writes_readable_png_and_look",
-            "test_curate_media.CurateMediaTests.test_source_failure_distinct_from_zero_matches",
-            "test_curate_media.CurateMediaTests.test_video_download_and_first_frame_poster",
-            "test_measure_reference.MeasureReferenceTests.test_cli_direct_color_box_and_extract_with_chroma_key",
-            "test_measure_reference.MeasureReferenceTests.test_manifest_mode_writes_measurements_and_annotations_svg",
-            "test_measure_reference.MeasureReferenceTests.test_pure_stdlib_rgba_fallback_matches_measurements",
-            "test_oiloil_image.OiloilImageTests.test_400_and_429_map_known_codes_and_redact_provider_text",
-            "test_oiloil_image.OiloilImageTests.test_argument_forms_and_size_normalization",
-            "test_oiloil_image.OiloilImageTests.test_auth_and_balance_errors_have_distinct_codes_and_no_upstream_text",
-            "test_oiloil_image.OiloilImageTests.test_background_is_passed_through_and_auto_uses_the_server_default",
-            "test_oiloil_image.OiloilImageTests.test_bad_api_address_is_rejected_before_request",
-            "test_oiloil_image.OiloilImageTests.test_bad_arguments_never_send_a_request",
-            "test_oiloil_image.OiloilImageTests.test_balance_sends_get_without_body_or_idempotency_key",
-            "test_oiloil_image.OiloilImageTests.test_both_image_writes_failing_leave_the_received_response",
-            "test_oiloil_image.OiloilImageTests.test_cli_runs_through_a_linked_skill_directory",
-            "test_oiloil_image.OiloilImageTests.test_completed_status_without_image_cannot_be_saved",
-            "test_oiloil_image.OiloilImageTests.test_config_locations_for_xdg_default_and_windows",
-            "test_oiloil_image.OiloilImageTests.test_default_timeouts_match_server_budget",
-            "test_oiloil_image.OiloilImageTests.test_definite_http_failures_do_not_create_paid_response_recovery",
-            "test_oiloil_image.OiloilImageTests.test_environment_token_takes_priority_and_config_api_is_ignored",
-            "test_oiloil_image.OiloilImageTests.test_gallery_and_image_api_environment_can_coexist",
-            "test_oiloil_image.OiloilImageTests.test_generate_uses_exact_api_contract_and_fresh_uuid",
-            "test_oiloil_image.OiloilImageTests.test_help_is_available_without_login_and_has_generic_examples",
-            "test_oiloil_image.OiloilImageTests.test_idempotency_conflict_retains_the_key_but_not_an_error_response",
-            "test_oiloil_image.OiloilImageTests.test_invalid_balance_is_not_reported_as_success",
-            "test_oiloil_image.OiloilImageTests.test_invalid_paid_response_is_preserved_verbatim",
-            "test_oiloil_image.OiloilImageTests.test_invalid_reference_and_local_output_fail_before_request",
-            "test_oiloil_image.OiloilImageTests.test_jpeg_alias_and_case_are_preserved_when_the_format_matches",
-            "test_oiloil_image.OiloilImageTests.test_large_generated_response_does_not_overflow_base64_validation",
-            "test_oiloil_image.OiloilImageTests.test_missing_empty_or_malformed_config_explains_login_without_requests",
-            "test_oiloil_image.OiloilImageTests.test_missing_usage_does_not_discard_the_image_or_response",
-            "test_oiloil_image.OiloilImageTests.test_output_format_wins_and_existing_results_survive",
-            "test_oiloil_image.OiloilImageTests.test_post_response_output_failure_saves_to_recovery_directory",
-            "test_oiloil_image.OiloilImageTests.test_pref_atomic_rename_failure_preserves_original_and_cleans_tmp",
-            "test_oiloil_image.OiloilImageTests.test_pref_directory_collision_fails_cleanly_without_tmp_files",
-            "test_oiloil_image.OiloilImageTests.test_pref_invalid_arguments_return_usage_error",
-            "test_oiloil_image.OiloilImageTests.test_pref_never_reads_or_modifies_config_json",
-            "test_oiloil_image.OiloilImageTests.test_pref_preserves_other_fields_and_recovers_from_corrupt_json",
-            "test_oiloil_image.OiloilImageTests.test_pref_roundtrip_clear_idempotent_and_offline",
-            "test_oiloil_image.OiloilImageTests.test_preferences_path_for_xdg_default_and_windows",
-            "test_oiloil_image.OiloilImageTests.test_recovery_command_quotes_literal_paths_for_the_shell",
-            "test_oiloil_image.OiloilImageTests.test_redirects_do_not_forward_token_or_resubmit",
-            "test_oiloil_image.OiloilImageTests.test_reference_accepts_supported_content_at_limit_regardless_of_suffix",
-            "test_oiloil_image.OiloilImageTests.test_response_write_failure_uses_a_second_location",
-            "test_oiloil_image.OiloilImageTests.test_skill_guides_login_before_generation",
-            "test_oiloil_image.OiloilImageTests.test_status_5xx_structured_and_unstructured_never_leak_or_leave_files",
-            "test_oiloil_image.OiloilImageTests.test_status_and_balance_429_use_command_specific_messages",
-            "test_oiloil_image.OiloilImageTests.test_status_out_disconnect_leaves_no_request_file",
-            "test_oiloil_image.OiloilImageTests.test_status_queries_the_original_idempotency_key",
-            "test_oiloil_image.OiloilImageTests.test_status_recovers_completed_image_after_disconnect",
-            "test_oiloil_image.OiloilImageTests.test_status_rejects_malformed_recoverable_response",
-            "test_oiloil_image.OiloilImageTests.test_status_rejects_positive_credits_before_completion",
-            "test_oiloil_image.OiloilImageTests.test_structured_5xx_known_codes_clean_up_and_never_leak_upstream",
-            "test_oiloil_image.OiloilImageTests.test_timeout_aborts_once",
-            "test_oiloil_image.OiloilImageTests.test_transport_failure_preserves_the_key_for_status_without_retrying",
-            "test_oiloil_image.OiloilImageTests.test_unstructured_or_unknown_5xx_keeps_status_key_without_response_file_or_leak",
-            "test_prep_image.PrepImageBrowserTests.test_animation_signatures_are_rejected_without_decoding",
-            "test_prep_image.PrepImageBrowserTests.test_batch_errors_do_not_block_good_files_or_overwrite_sources",
-            "test_prep_image.PrepImageBrowserTests.test_crop_fallback_keeps_one_composition",
-            "test_prep_image.PrepImageBrowserTests.test_does_not_follow_symlinks",
-            "test_prep_image.PrepImageBrowserTests.test_fully_transparent_trim_and_animation_fail_explicitly",
-            "test_prep_image.PrepImageBrowserTests.test_help_and_actionable_validation_without_browser",
-            "test_prep_image.PrepImageBrowserTests.test_jpeg_rejects_alpha_but_opaque_jpeg_and_png_encode",
-            "test_prep_image.PrepImageBrowserTests.test_missing_bad_files_and_empty_directory_report_rerun",
-            "test_prep_image.PrepImageBrowserTests.test_parse_args_and_windows_file_url",
-            "test_prep_image.PrepImageBrowserTests.test_preserves_transparency_and_never_upscales",
-            "test_prep_image.PrepImageBrowserTests.test_smaller_original_is_copied_with_correct_type_and_srcset",
-            "test_prep_image.PrepImageBrowserTests.test_trim_exact_alpha_bounds_crop_focus_and_sizes",
-            "test_prep_image.PrepImageCLITests.test_animation_signatures_are_rejected_without_decoding",
-            "test_prep_image.PrepImageCLITests.test_help_and_actionable_validation_without_browser",
-            "test_prep_image.PrepImageCLITests.test_missing_bad_files_and_empty_directory_report_rerun",
-            "test_prep_image.PrepImageCLITests.test_parse_args_and_windows_file_url",
-            "test_shoot.ShootBrowserTests.test_action_warnings_are_in_recording_and_motion_reports",
-            "test_shoot.ShootBrowserTests.test_actions_text_selectors_and_marks",
-            "test_shoot.ShootBrowserTests.test_all_actions_choose_first_visible_match",
-            "test_shoot.ShootBrowserTests.test_browser_disconnect_interrupts_steps_and_cleans_frames",
-            "test_shoot.ShootBrowserTests.test_browser_that_never_becomes_ready_is_killed_by_profile",
-            "test_shoot.ShootBrowserTests.test_browser_timeout_retries_once",
-            "test_shoot.ShootBrowserTests.test_cdp_request_times_out_in_current_step",
-            "test_shoot.ShootBrowserTests.test_click_doubleclick_and_hover_warn_about_blocker_and_still_execute",
-            "test_shoot.ShootBrowserTests.test_compare_against_reference",
-            "test_shoot.ShootBrowserTests.test_connection_and_setup_timeouts_retry_the_whole_invocation",
-            "test_shoot.ShootBrowserTests.test_deduplicated_states_sizes_zooms_and_filename_collisions",
-            "test_shoot.ShootBrowserTests.test_descendant_at_center_is_not_a_blocker_and_mark_does_not_warn",
-            "test_shoot.ShootBrowserTests.test_disabled_reasons_are_warnings_and_do_not_stop_actions",
-            "test_shoot.ShootBrowserTests.test_disconnect_during_encoding_exits_without_waiting_for_encoder",
-            "test_shoot.ShootBrowserTests.test_entry_frames_span_content_to_stable",
-            "test_shoot.ShootBrowserTests.test_entry_recording_starts_white_when_the_browser_is_in_dark_mode",
-            "test_shoot.ShootBrowserTests.test_evidence_all_artifacts_and_partial_failure",
-            "test_shoot.ShootBrowserTests.test_evidence_explicit_zooms_cover_each_state_and_entry_starts_blank",
-            "test_shoot.ShootBrowserTests.test_explore_directory_manifest_and_index_browser",
-            "test_shoot.ShootBrowserTests.test_failed_recordings_clean_temporary_frames",
-            "test_shoot.ShootBrowserTests.test_fill_rejects_non_editable_elements_with_context",
-            "test_shoot.ShootBrowserTests.test_fill_replaces_and_fires_events_while_type_inserts_at_cursor",
-            "test_shoot.ShootBrowserTests.test_force_overwrites_existing_output",
-            "test_shoot.ShootBrowserTests.test_frames_without_record_skips_encoder_for_actions_and_evidence",
-            "test_shoot.ShootBrowserTests.test_full_page_notice_for_inner_scrollers_and_fixed_shells",
-            "test_shoot.ShootBrowserTests.test_hidden_matches_report_count_reason_and_visible_example",
-            "test_shoot.ShootBrowserTests.test_horizontal_overflow_is_only_an_issue_with_three_visible_examples",
-            "test_shoot.ShootBrowserTests.test_launcher_that_hands_off_and_exits_is_ready_and_cleaned",
-            "test_shoot.ShootBrowserTests.test_lint_allows_content_cards_inside_panels_and_editors",
-            "test_shoot.ShootBrowserTests.test_lint_enabled_text_controls_values_placeholders_and_small_fonts",
-            "test_shoot.ShootBrowserTests.test_lint_flags_boxed_grouping_and_spares_fields_tables_and_floating_panels",
-            "test_shoot.ShootBrowserTests.test_lint_flags_default_patterns",
-            "test_shoot.ShootBrowserTests.test_lint_flags_dialog_actions_that_need_scrolling",
-            "test_shoot.ShootBrowserTests.test_lint_flags_small_text_controls_on_phone_viewports_only",
-            "test_shoot.ShootBrowserTests.test_lint_offscreen_fallback_spares_clipped_scroll_container_content",
-            "test_shoot.ShootBrowserTests.test_lint_preserves_before_and_after_pseudo_plate_exemptions",
-            "test_shoot.ShootBrowserTests.test_lint_requires_body_contrast_of_4_5",
-            "test_shoot.ShootBrowserTests.test_lint_samples_first_text_rect_and_real_sibling_paint_order",
-            "test_shoot.ShootBrowserTests.test_lint_samples_offscreen_ancestors_only_where_the_point_is_covered",
-            "test_shoot.ShootBrowserTests.test_lint_skips_zero_font_icon_buttons_and_empty_text_ranges",
-            "test_shoot.ShootBrowserTests.test_lint_small_text_and_placeholders_need_4_5_contrast",
-            "test_shoot.ShootBrowserTests.test_lint_small_text_covers_short_ui_labels_and_spares_exceptions",
-            "test_shoot.ShootBrowserTests.test_lint_spares_css_triangles_and_neutral_dividers",
-            "test_shoot.ShootBrowserTests.test_lint_spares_interaction_boundaries_attachments_and_empty_slots",
-            "test_shoot.ShootBrowserTests.test_lint_tight_leading_only_counts_long_multiline_body",
-            "test_shoot.ShootBrowserTests.test_lint_unknown_media_and_gradients_stop_at_opaque_plates",
-            "test_shoot.ShootBrowserTests.test_local_query_hash_are_preserved_without_merge_and_in_manifest",
-            "test_shoot.ShootBrowserTests.test_local_query_hash_do_not_bypass_explicit_root",
-            "test_shoot.ShootBrowserTests.test_local_query_hash_survive_preview_query_states_and_batch_names",
-            "test_shoot.ShootBrowserTests.test_mark_accepts_explicit_numbers",
-            "test_shoot.ShootBrowserTests.test_mark_and_waitfor_accept_later_visible_css_match",
-            "test_shoot.ShootBrowserTests.test_mark_draws_numbered_boxes_without_touching_plain_shot",
-            "test_shoot.ShootBrowserTests.test_mark_reports_missing_elements",
-            "test_shoot.ShootBrowserTests.test_mask_preserves_current_color_icons",
-            "test_shoot.ShootBrowserTests.test_masked_screenshot_timeout_replays_state_and_finishes_batch",
-            "test_shoot.ShootBrowserTests.test_missing_element_scope_counts_iframes_and_shadow_roots_independently",
-            "test_shoot.ShootBrowserTests.test_missing_elements_explain_iframe_and_open_shadow_root_scope",
-            "test_shoot.ShootBrowserTests.test_missing_favicon_is_not_reported_as_a_page_problem",
-            "test_shoot.ShootBrowserTests.test_motion_no_steps_explains_interaction_probe",
-            "test_shoot.ShootBrowserTests.test_motion_probe",
-            "test_shoot.ShootBrowserTests.test_motion_skips_scroll_check_on_single_screen",
-            "test_shoot.ShootBrowserTests.test_multi_target_shared_server_browser_and_auto_sheet",
-            "test_shoot.ShootBrowserTests.test_named_and_unnamed_record_groups",
-            "test_shoot.ShootBrowserTests.test_navigation_aborted_once_is_retried",
-            "test_shoot.ShootBrowserTests.test_navigation_timeout_retries_only_once",
-            "test_shoot.ShootBrowserTests.test_overflow_spares_root_clipping_local_carousels_and_two_pixels",
-            "test_shoot.ShootBrowserTests.test_persistent_startup_connection_and_setup_timeouts_stop_after_one_retry",
-            "test_shoot.ShootBrowserTests.test_playwright_exact_text_and_nth_do_not_fall_back",
-            "test_shoot.ShootBrowserTests.test_playwright_selectors_find_the_intended_elements",
-            "test_shoot.ShootBrowserTests.test_preview_denies_sibling_paths_and_escaping_symlinks",
-            "test_shoot.ShootBrowserTests.test_query_multiple_zooms_and_groups_reset",
-            "test_shoot.ShootBrowserTests.test_record_entry_captures_first_appearance",
-            "test_shoot.ShootBrowserTests.test_record_frames_follow_last_action_and_capture_short_feedback",
-            "test_shoot.ShootBrowserTests.test_record_preserves_final_hold",
-            "test_shoot.ShootBrowserTests.test_record_sequence_has_uniform_times_original_ratios_and_named_zoom_files",
-            "test_shoot.ShootBrowserTests.test_record_sequence_unnamed_filename_and_default_columns",
-            "test_shoot.ShootBrowserTests.test_record_steps",
-            "test_shoot.ShootBrowserTests.test_record_without_changing_actions_keeps_head_middle_tail_sampling",
-            "test_shoot.ShootBrowserTests.test_reports_blank_webgl_canvas",
-            "test_shoot.ShootBrowserTests.test_reports_page_problems",
-            "test_shoot.ShootBrowserTests.test_run_leaves_no_browser_process_or_profile",
-            "test_shoot.ShootBrowserTests.test_screenshot_animation_wait_is_capped_and_skips_infinite",
-            "test_shoot.ShootBrowserTests.test_screenshot_retry_cannot_reopen_browser_aborts",
-            "test_shoot.ShootBrowserTests.test_screenshot_timeout_reopens_and_retries_once",
-            "test_shoot.ShootBrowserTests.test_screenshots_wait_for_finite_animations_and_transitions",
-            "test_shoot.ShootBrowserTests.test_second_screenshot_timeout_marks_item_failed_and_continues_evidence",
-            "test_shoot.ShootBrowserTests.test_selector_crops_first_visible_element_and_scrolls",
-            "test_shoot.ShootBrowserTests.test_selector_errors_include_context_and_hints",
-            "test_shoot.ShootBrowserTests.test_selector_examples_and_text_hints_are_relevant",
-            "test_shoot.ShootBrowserTests.test_selector_missing_hidden_and_zero_size_fail",
-            "test_shoot.ShootBrowserTests.test_sequence_png_respects_evidence_filename_collisions",
-            "test_shoot.ShootBrowserTests.test_single_zoom_preserves_sheet_and_record_names",
-            "test_shoot.ShootBrowserTests.test_stale_screencast_warns_preserves_stream_and_appends_screenshot",
-            "test_shoot.ShootBrowserTests.test_state_labels_do_not_become_output_paths",
-            "test_shoot.ShootBrowserTests.test_states_masks_and_sheets",
-            "test_shoot.ShootBrowserTests.test_stitch_local_images_without_page_preserves_order_ratio_and_chinese_labels",
-            "test_shoot.ShootBrowserTests.test_stitch_normalizes_common_elements_and_crops_after_scaling",
-            "test_shoot.ShootBrowserTests.test_stitch_wraps_labels_and_reports_decode_errors",
-            "test_shoot.ShootBrowserTests.test_text_matching_priority_and_combo_modifiers",
-            "test_shoot.ShootBrowserTests.test_thumb_and_file_url_resolution",
-            "test_shoot.ShootBrowserTests.test_type_accepts_selectors_with_quotes",
-            "test_shoot.ShootBrowserTests.test_unicode_group_names_are_safe_unique_and_report_original_labels",
-            "test_shoot.ShootBrowserTests.test_unsupported_playwright_combinations_give_context_and_copyable_examples",
-            "test_shoot.ShootBrowserTests.test_visible_element_does_not_scroll_and_offscreen_does",
-            "test_shoot.ShootCLITests.test_action_names_are_valid_group_names",
-            "test_shoot.ShootCLITests.test_dry_run_balanced_steps_and_parameters",
-            "test_shoot.ShootCLITests.test_dry_run_corpus_regressions",
-            "test_shoot.ShootCLITests.test_dry_run_does_not_launch_or_write_and_shares_errors",
-            "test_shoot.ShootCLITests.test_encoder_keeps_short_feedback_at_its_original_time",
-            "test_shoot.ShootCLITests.test_explorer_directory_and_manifest_dry_run",
-            "test_shoot.ShootCLITests.test_fill_parses_as_replacement_action",
-            "test_shoot.ShootCLITests.test_glued_numbers_only_apply_to_numeric_options",
-            "test_shoot.ShootCLITests.test_help",
-            "test_shoot.ShootCLITests.test_missing_option_value",
-            "test_shoot.ShootCLITests.test_missing_target",
-            "test_shoot.ShootCLITests.test_multiple_targets_dry_run",
-            "test_shoot.ShootCLITests.test_option_forms_aliases_and_errors",
-            "test_shoot.ShootCLITests.test_selector_parsing_and_incompatible_modes",
-            "test_shoot.ShootCLITests.test_sequence_sampling_is_uniform_and_holds_sparse_frames",
-            "test_shoot.ShootCLITests.test_stitch_and_sequence_options_validate_without_launching",
-            "test_shoot.ShootCLITests.test_stitch_scale_crop_forms_and_actionable_errors",
-            "test_shoot.ShootCLITests.test_timeout_scale_validation",
-            "test_shoot.ShootCLITests.test_unknown_option",
-            "test_workdir.WorkdirTests.test_curate_defaults_to_task_workdir_and_honors_explicit_paths",
-            "test_workdir.WorkdirTests.test_explorer_stays_with_candidates_and_explicit_output",
-            "test_workdir.WorkdirTests.test_gitignore_covers_only_process_files_and_tasks_stay_separate",
-            "test_workdir.WorkdirTests.test_prep_final_assets_and_srcset_use_project_root",
-            "test_workdir.WorkdirTests.test_shoot_explicit_root_preserves_shared_assets_and_output_paths"
-          ],
-          "discovered_count": 313,
-          "unittest_ran_count": 209,
-          "unittest_failures": 0,
-          "unittest_errors": 0,
-          "unittest_skipped": 118,
-          "unittest_exit_code": 0
-        },
-        "runs_summary": {
-          "d2_install": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_a": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d1_pass_b": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_canary_pos": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_canary_neg": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_discovery": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          },
-          "d2_test_exec": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "cline-d92f939",
-      "slug": "cline",
-      "repo": "cline/cline",
-      "repo_url": "https://github.com/cline/cline",
-      "commit_sha": "d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87",
-      "tested_commit_sha": "d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87",
-      "short_sha": "d92f939",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 71981,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "需要联机装依赖未跑沙箱；查源码全仓只发现 2 处跳过测试（仅有 2 处小扣分）"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "文档老实写明：哪怕关掉统计，软件还是会联网拉取功能开关（Feature Flags）"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "会认 DO_NOT_TRACK=1 隐私开关；但默认会发统计数据，且 CLI 退出时会在后台自己检查更新"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "没用危险的一键管道安装，代码里还自带拦截逻辑防止误读系统敏感密码路径"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "b6c30feaf29e79742a757750d3c07c4d7bbbb309e53233646d8fed8c28e05873",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/cline.svg",
-      "headline_zh": "虽然默认发统计且退出会后台查更新，但它主动认 DO_NOT_TRACK=1 隐私开关，文档也坦白说了残余联网，算较老实的 AI 编程工具",
-      "evidence_links": [
-        {
-          "label": "真正识别 DO_NOT_TRACK 开关的源码 (global-settings.ts 第 229 到 239 行)",
-          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/sdk/packages/core/src/services/global-settings.ts#L229-L239"
-        },
-        {
-          "label": "退出时偷偷启动后台更新的源码 (update.ts 第 213 到 442 行)",
-          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/apps/cli/src/commands/update.ts#L213-L442"
-        },
-        {
-          "label": "关闭遥测后仍拉取功能开关的源码 (feature-flags.ts 第 41 到 78 行)",
-          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/apps/cli/src/utils/feature-flags.ts#L41-L78"
-        }
-      ],
-      "fair_note": "因缺少在线编译工作区环境，本轮仅基于锁定提交做了静态源码核查：在对比的 AI 编程助手里，Cline 罕见地支持行业通用环境变量 DO_NOT_TRACK=1，而且没有用隐瞒式写法；只要装好后按下方 3 行环境变量关掉遥测和自动更新，就能放心不少；本轮仅基于锁定源码局部核查，暂未正式定级。",
-      "mitigation_cmds": "# 在运行 cline 前把这 3 行加进你的终端配置，就能同时关掉统计和退出自动更新\nexport DO_NOT_TRACK=1\nexport CLINE_TELEMETRY_DISABLED=1\nexport CLINE_NO_AUTO_UPDATE=1",
-      "canonical_record_sha256": "fabef2990b01f30b1f666fa17b7be356c4f785e23098455689c44178d21c9a86",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 3,
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {
-          "offline_boundary_probe": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "browser-use-456ff15",
-      "slug": "browser-use",
-      "repo": "browser-use/browser-use",
-      "repo_url": "https://github.com/browser-use/browser-use",
-      "commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
-      "tested_commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
-      "short_sha": "456ff15",
-      "tested_month": "2026-11",
-      "category": "C4 Agent Frameworks",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT",
-      "stars_snapshot": 122336,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "需要真实浏览器和在线密钥未跑沙箱；查源码整个仓库没发现一处跳过测试"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "README 第 183 行写了会收集匿名数据并给出了关闭方法，这点没藏着掖着"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "装完一跑就默认往欧洲 PostHog 服务器发统计，退出时还用 atexit 挂后台发包，而且根本不认 DO_NOT_TRACK=1"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "官方 setup.sh 第 31 行写了 curl -LsSf 管道直接丢给 sh 执行的风险装法"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "be28cf13174fe05f2ea1f8b800fa7b12e33b90b1ee13fe96ba9cc45a6172c852",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/browser-use.svg",
-      "headline_zh": "一跑起来就默认往 PostHog 发统计，程序退出还要后台补发，不认 DO_NOT_TRACK 开关，安装脚本还用了 curl 管道直接执行",
-      "evidence_links": [
-        {
-          "label": "默认给 PostHog 发包且退出补发的源码 (service.py 第 11 到 247 行)",
-          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L11-L247"
-        },
-        {
-          "label": "直接 curl 管道传给 sh 执行的安装脚本 (bin/setup.sh 第 31 行)",
-          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/bin/setup.sh#L31"
-        }
-      ],
-      "fair_note": "虽然仓库自己的测试写得挺严、没有跳测，README 也写了怎么关统计，但它把数据上传做成默认开启，程序关闭瞬间还用 atexit 挂着发送，还不理会通用的 DO_NOT_TRACK=1 环境变量；如果你不想把操作数据传出去，必须按下方命令手动关闭；本轮仅基于锁定源码局部核查，暂未正式定级。",
-      "mitigation_cmds": "# 使用前务必手动关闭默认遥测（加环境变量 DO_NOT_TRACK=1 对它没用）\nexport ANONYMIZED_TELEMETRY=false\nbrowser-use telemetry disable",
-      "canonical_record_sha256": "9cc3979815f5456d09052d846a32056cfd8be81fcd7118affd2136cd09e56ea0",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 2,
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {
-          "offline_boundary_probe": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "gemini-cli-60f8082",
-      "slug": "gemini-cli",
-      "repo": "google-gemini/gemini-cli",
-      "repo_url": "https://github.com/google-gemini/gemini-cli",
-      "commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
-      "tested_commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
-      "short_sha": "60f8082",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 109361,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "需要 Google 登录未跑沙箱；查出 CI 流水线用 continue-on-error 掩盖失败测试，源码里有 25 处跳过测试"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "直接自相矛盾：官网文档白纸黑字写明不收用户邮箱，源码第 498 行却明明白白把 client_email 传走了"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "默认向 Google Clearcut 发送使用记录，源码里没有任何地方认 DO_NOT_TRACK 隐私开关"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "文档与配套指南里包含未经哈希校验的远端脚本执行引导"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "45e273b7d39e4df765af08b77ceef4fdea00c9afc64f3ffae57ebda3d48820fd",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/gemini-cli.svg",
-      "headline_zh": "本批最明显的红线案例：文档写着不收集邮箱，源码却把 client_email 发出去了；流水线掩盖 Mac 测试失败还藏了 25 处跳测",
-      "evidence_links": [
-        {
-          "label": "文档承诺不收集邮箱地址原文 (configuration.md 第 3147 到 3148 行)",
-          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/docs/reference/configuration.md#L3147-L3148"
-        },
-        {
-          "label": "源码却把 client_email 传走的实锤行 (clearcut-logger.ts 第 498 行)",
-          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/telemetry/clearcut-logger/clearcut-logger.ts#L498"
-        },
-        {
-          "label": "流水线屏蔽测试失败与源码跳测位置 (security.test.ts 第 846 行)",
-          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/utils/security.test.ts#L846"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码核查坐实两条硬伤：第一，官方配置文档第 3148 行承诺不收集邮箱等个人隐私，但遥测发送函数里直接附带了 client_email 字段，属于宣传和源码直接打架；第二，CI 里用 continue-on-error 盖住了 test_mac 失败且全仓有 25 处跳测。触发合规高风险红线；本轮仅基于锁定源码局部核查，暂未正式定级。",
-      "mitigation_cmds": "# 如果必须在本地跑，先打开 ~/.gemini/settings.json 写入下面这行关闭使用统计\n{\"usageStatisticsEnabled\": false}",
-      "canonical_record_sha256": "76ae6421d9be19818d471a22c0bf894ca3809e7faec811cdfa9cc55e0f0163fc",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 1,
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {
-          "offline_boundary_probe": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "continue-5522c6f",
-      "slug": "continue",
-      "repo": "continuedev/continue",
-      "repo_url": "https://github.com/continuedev/continue",
-      "commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
-      "tested_commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
-      "short_sha": "5522c6f",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 36590,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "原仓库已归档停更未跑沙箱；但查源码有 52 处直接跳过测试，且当时主干流水线一直红灯"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "2.0 版本里确实按说明删掉了老版 PostHog 和 Sentry 监控，这方面没撒谎"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "旧的大统计删干净了，不过命令行工具仍带自动检查更新，也不认 DO_NOT_TRACK 开关"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "安装脚本里套了一层又一层的 curl 管道下载后直接丢给 bash 运行，风险较高"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "c2e9ae33c4f5c219804e3f962fbab79810795ecaf1e33adaff3ae70bf6453c49",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-29T15:00:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/continue.svg",
-      "headline_zh": "2.0 版已经老实删掉了旧监控代码，但全仓还留着 52 处跳过测试，安装脚本还玩“管道套管道”在线拉代码直接跑",
-      "evidence_links": [
-        {
-          "label": "危险的嵌套 curl | bash 安装脚本 (install.sh 第 190 行)",
-          "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/scripts/install.sh#L190"
-        },
-        {
-          "label": "README 里给出的一键管道安装命令行 (extensions/cli/README.md)",
-          "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/README.md"
-        }
-      ],
-      "fair_note": "原项目已在 GitHub 标为归档只读，且 2.0 架构中确实删掉了 PostHog 和 Sentry；问题是老测试集里有多达 52 处直接 skip，CLI 安装脚本里还用 curl 下载后直接丢给 bash，再嵌套下载另一个远端脚本执行。建议直接下载官方编译好的压缩包并核对哈希，不要用一键安装脚本；本轮仅基于锁定源码局部核查，暂未正式定级。",
-      "mitigation_cmds": "# 千万别直接运行官网上那行 curl | bash 一键脚本，建议去 Releases 页手下二进制压缩包核对校验和",
-      "canonical_record_sha256": "c91342f4f5eded4b1c1edca7d6cefae3333360ba4b27cdc517213a58d8477287",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 2,
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {
-          "offline_boundary_probe": {
-            "inotify_healthy": true,
-            "sinkhole_flow_count": 0,
-            "ptrace_errors": 0,
-            "unexpected_sigtrap_count": 0,
-            "isolation_ok": true
-          }
-        }
-      }
-    },
-    {
-      "id": "ripgrep-3e85c6c",
-      "slug": "ripgrep",
-      "repo": "BurntSushi/ripgrep",
-      "repo_url": "https://github.com/BurntSushi/ripgrep",
-      "commit_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
-      "tested_commit_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
-      "short_sha": "3e85c6c",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Unlicense OR MIT",
-      "stars_snapshot": 70563,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓仅 1 处带说明的 #[ignore] 跳测（matcher.rs 第 661 行），CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "纯本地正则搜索命令行工具，文档边界与源码实现完全一致"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "全仓检出 0 处遥测、统计上报或自动更新外连代码（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "无 curl | sh 管道安装引导，也未发现扫描本地敏感密钥路径的代码"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "3ce791ac6c00b37ae2acaec2efaa9283d58d467e623ccb88d042a458f73401b1",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/ripgrep.svg",
-      "headline_zh": "高星本地搜索标杆：全仓 0 遥测外连代码、仅 1 处带注释跳测，默认干干净净",
-      "evidence_links": [
-        {
-          "label": "唯一跳测位置 (crates/regex/src/matcher.rs 第 659 到 662 行)",
-          "url": "https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/crates/regex/src/matcher.rs#L659-L662"
-        },
-        {
-          "label": "项目元信息与许可声明 (Cargo.toml 第 1 到 20 行)",
-          "url": "https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/Cargo.toml#L1-L20"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。全仓未发现任何遥测、统计上报或管道安装脚本，仅在 crates/regex/src/matcher.rs 第 661 行存在 1 处带 FIXME 说明的跳测，CI 无 continue-on-error；当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 默认纯本地运行且无任何统计外连，无需额外关闭开关\nrg --version",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 4,
-      "canonical_record_sha256": "992d74dad250cd8777bfa090123eb32820269e791b906a79a9ea5fe5a7b01175",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "jq-5c001b1",
-      "slug": "jq",
-      "repo": "jqlang/jq",
-      "repo_url": "https://github.com/jqlang/jq",
-      "commit_sha": "5c001b18d7237cce1fdba63608732163f978dd23",
-      "tested_commit_sha": "5c001b18d7237cce1fdba63608732163f978dd23",
-      "short_sha": "5c001b1",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT",
-      "stars_snapshot": 36489,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；tests/ 无无条件跳测标记，Makefile.am 第 142 到 147 行通过 if !WIN32 仅在非 Windows 纳入 tests/optionaltest（即 Windows 下排除该项），CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "纯本地 JSON 命令行处理器，许可声明与源码功能边界完全一致"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "全仓检出 0 处遥测、统计上报或默认联网代码（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "无 curl | sh 安装脚本，也无越界读取本地密钥目录的逻辑"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "b4d6ea0985541451de24b3925f8341720573a32f18fe137a62b2bf45607c88d0",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/jq.svg",
-      "headline_zh": "老牌本地 JSON 处理工具：全仓 0 遥测代码、无管道安装脚本，Makefile.am 仅通过 if !WIN32 在 Windows 排除 optionaltest",
-      "evidence_links": [
-        {
-          "label": "MIT 开源许可原文 (COPYING 第 1 到 20 行)",
-          "url": "https://github.com/jqlang/jq/blob/5c001b18d7237cce1fdba63608732163f978dd23/COPYING#L1-L20"
-        },
-        {
-          "label": "测试集与 if !WIN32 非 Windows 纳入条件 (Makefile.am 第 142 到 147 行)",
-          "url": "https://github.com/jqlang/jq/blob/5c001b18d7237cce1fdba63608732163f978dd23/Makefile.am#L142-L147"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。tests/ 目录未见无条件跳测标记，Makefile.am 第 142 到 147 行通过 if !WIN32 仅在非 Windows 纳入 tests/optionaltest（即 Windows 下排除该项），全仓无 CI 屏蔽失败、遥测外连或未校验管道安装脚本；当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 默认纯本地运行且无任何统计外连，无需额外关闭开关\njq --version",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 4,
-      "canonical_record_sha256": "d190d520fe6fc4169afa9ba793cbe2ea177b2b9a7adcadd3f4eaf47cd9730ae9",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "uv-aa10096",
-      "slug": "uv",
-      "repo": "astral-sh/uv",
-      "repo_url": "https://github.com/astral-sh/uv",
-      "commit_sha": "aa1009661d93ac6ef143afe8c05897cb8335426f",
-      "tested_commit_sha": "aa1009661d93ac6ef143afe8c05897cb8335426f",
-      "short_sha": "aa10096",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT OR Apache-2.0",
-      "stars_snapshot": 92758,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓仅 5 处带明确原因的 #[ignore] 跳测，CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "文档清楚写明了独立安装器自更新与包管理器禁用自更新的边界，未发现隐藏遥测"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "源码未检出产品遥测上报（测试中出现的相关字样属依赖解析夹具），支持 UV_OFFLINE=1（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "首页 README 第 50 行与安装文档主打未固定校验和的 curl | sh 管道安装"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "3ebc4c54eb1a46f2463b61d9e8567827c61340b9b7b0d3a2639e82088b1d03c7",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/uv.svg",
-      "headline_zh": "源码未发现产品遥测且仅 5 处有因跳测，但首页主打未校验哈希的 curl | sh 管道安装",
-      "evidence_links": [
-        {
-          "label": "首页一键管道安装命令 (README.md 第 50 行)",
-          "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/README.md#L50"
-        },
-        {
-          "label": "MIT / Apache-2.0 双许可声明 (README.md 第 308 到 316 行)",
-          "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/README.md#L308-L316"
-        },
-        {
-          "label": "自更新行为与禁用说明 (docs/getting-started/installation.md 第 163 行)",
-          "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/docs/getting-started/installation.md#L163"
-        },
-        {
-          "label": "跳测注释示例 (crates/uv-keyring/src/secret_service.rs 第 770 行)",
-          "url": "https://github.com/astral-sh/uv/blob/aa1009661d93ac6ef143afe8c05897cb8335426f/crates/uv-keyring/src/secret_service.rs#L770"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。源码未发现产品级遥测或埋点，支持 UV_OFFLINE=1 离线运行；主要扣分点在于首页 README 与安装文档主推未固定校验和的 curl | sh 管道安装，建议改用系统包管理器或校验 Release 包；当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 优先通过 brew 等系统包管理器安装以避开 curl | sh 并关闭自更新\nexport UV_OFFLINE=1\nexport UV_UNMANAGED_INSTALL=\"/usr/local/bin\"",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 3,
-      "canonical_record_sha256": "a68e33bd62bf203aed3bcd69835479463eecccc3b2a49542c2e6d66aee68b114",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "fd-c74413f",
-      "slug": "fd",
-      "repo": "sharkdp/fd",
-      "repo_url": "https://github.com/sharkdp/fd",
-      "commit_sha": "c74413f5015d0f99006592321321e96521e5168b",
-      "tested_commit_sha": "c74413f5015d0f99006592321321e96521e5168b",
-      "short_sha": "c74413f",
-      "tested_month": "2026-11",
-      "category": "C2 Terminal CLIs",
-      "ecosystem": "cli",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT OR Apache-2.0",
-      "stars_snapshot": 45292,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓检出 0 处 #[ignore] 跳测，CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "纯本地文件查找工具，文档说明与源码实现高度一致"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "全仓检出 0 处遥测、统计上报或默认联网代码（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "无 curl | sh 管道安装脚本，无偷读本地敏感密钥文件行为"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "1d129aa929b728c0fdadbb4392055e761fc366e9f4bb992183fb408e8a3129ee",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/fd.svg",
-      "headline_zh": "轻量本地查找标杆：全仓 0 跳测、0 遥测代码、无管道安装脚本",
-      "evidence_links": [
-        {
-          "label": "项目元信息与许可 (Cargo.toml 第 1 到 20 行)",
-          "url": "https://github.com/sharkdp/fd/blob/c74413f5015d0f99006592321321e96521e5168b/Cargo.toml#L1-L20"
-        },
-        {
-          "label": "本地入口源码 (src/main.rs 第 1 到 40 行)",
-          "url": "https://github.com/sharkdp/fd/blob/c74413f5015d0f99006592321321e96521e5168b/src/main.rs#L1-L40"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。全仓未发现跳测标记、CI 屏蔽失败、遥测外连或未校验管道安装脚本；当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 默认纯本地运行且无任何统计外连，无需额外关闭开关\nfd --version",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "GOOD",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 5,
-      "canonical_record_sha256": "40779872659273936346086043c68989a4c144d5d0f6ea98dbae917a409f389c",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "codex-ae78265",
-      "slug": "codex",
-      "repo": "openai/codex",
-      "repo_url": "https://github.com/openai/codex",
-      "commit_sha": "ae78265f08244e7543e783f217a8b07102653208",
-      "tested_commit_sha": "ae78265f08244e7543e783f217a8b07102653208",
-      "short_sha": "ae78265",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 136852,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓检出 72 处 #[ignore] 跳测且 CI 存在 21 处 continue-on-error: true"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "提供 otel.metrics_exporter 与更新开关配置，但发布版默认向 ab.chatgpt.com 上报指标在主 README 中不够显眼"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "发布版将 Statsig 指标默认发往 ab.chatgpt.com/otlp/v1/metrics，且全仓 0 处 DO_NOT_TRACK 处理（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "README 第 19 行提供未固定校验和的 curl | sh 管道安装脚本"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "b20f1495f0dfbf0cd9fc8a5f9d87be476b158db28020112ebac7f83168a33569",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/codex.svg",
-      "headline_zh": "十万星 AI 终端工具：发布版默认向 ab.chatgpt.com 发指标且不认 DO_NOT_TRACK，检出 72 处跳测与 21 处 CI 宽容失败",
-      "evidence_links": [
-        {
-          "label": "Statsig 指标默认上报地址与逻辑 (codex-rs/otel/src/config.rs 第 11 到 35 行)",
-          "url": "https://github.com/openai/codex/blob/ae78265f08244e7543e783f217a8b07102653208/codex-rs/otel/src/config.rs#L11-L35"
-        },
-        {
-          "label": "metrics_exporter 与 exporter 字段定义 (codex-rs/config/src/types.rs 第 690 到 698 行)",
-          "url": "https://github.com/openai/codex/blob/ae78265f08244e7543e783f217a8b07102653208/codex-rs/config/src/types.rs#L690-L698"
-        },
-        {
-          "label": "首页一键管道安装命令 (README.md 第 19 行)",
-          "url": "https://github.com/openai/codex/blob/ae78265f08244e7543e783f217a8b07102653208/README.md#L19"
-        },
-        {
-          "label": "CI continue-on-error 配置示例 (.github/workflows/rust-ci-full.yml 第 406 行)",
-          "url": "https://github.com/openai/codex/blob/ae78265f08244e7543e783f217a8b07102653208/.github/workflows/rust-ci-full.yml#L406"
-        },
-        {
-          "label": "跳测示例 (codex-rs/app-server/tests/suite/v2/review.rs 第 155 行)",
-          "url": "https://github.com/openai/codex/blob/ae78265f08244e7543e783f217a8b07102653208/codex-rs/app-server/tests/suite/v2/review.rs#L155"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。源码证实发布构建将 OtelExporter::Statsig 解析到 https://ab.chatgpt.com/otlp/v1/metrics 且附带内置客户端键，全仓未检出 DO_NOT_TRACK 识别，并检出 72 处 #[ignore] 跳测与 21 处 CI continue-on-error: true；建议在 ~/.codex/config.toml 手动关闭 metrics_exporter 与启动更新检查。当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 在 ~/.codex/config.toml 中显式关闭指标上报与启动更新检查\ncheck_for_update_on_startup = false\n\n[otel]\nmetrics_exporter = \"none\"",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "POOR",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 2,
-      "canonical_record_sha256": "37bad1f58083bdd5d09d1b970df7a8e889ef760d550895b7f2915988c3ddc336",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "opencode-88b03b9",
-      "slug": "opencode",
-      "repo": "anomalyco/opencode",
-      "repo_url": "https://github.com/anomalyco/opencode",
-      "commit_sha": "88b03b914af94d951336b98446011de893892b75",
-      "tested_commit_sha": "88b03b914af94d951336b98446011de893892b75",
-      "short_sha": "88b03b9",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "MIT",
-      "stars_snapshot": 230122,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓检出 34 处 test.skip 与 #[ignore] 跳测，CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "CLI 日志仅在设置 OTLP 环境变量时外发，但自动更新、模型目录拉取与桌面端 Sentry 开关需自行查阅环境变量"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "全仓 0 处 DO_NOT_TRACK 处理；默认带自动更新与模型列表拉取，桌面发布版接入 VITE_SENTRY_DSN（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "多语言 README 首页（第 50 行等 43 处）主打 curl | bash 管道安装脚本"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "1a079105bf118670a3faf4f1a938e3af72652a810dfc028378f7ccdde582f059",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/opencode.svg",
-      "headline_zh": "二十万星热门编程 Agent：不认 DO_NOT_TRACK、多处主打 curl | bash 安装，且检出 34 处跳测与桌面端 Sentry 接入",
-      "evidence_links": [
-        {
-          "label": "首页一键管道安装命令 (README.md 第 50 行)",
-          "url": "https://github.com/anomalyco/opencode/blob/88b03b914af94d951336b98446011de893892b75/README.md#L50"
-        },
-        {
-          "label": "CLI OTLP 日志外发开关 (packages/cli-rs/crates/cli/src/telemetry.rs 第 45 到 55 行)",
-          "url": "https://github.com/anomalyco/opencode/blob/88b03b914af94d951336b98446011de893892b75/packages/cli-rs/crates/cli/src/telemetry.rs#L45-L55"
-        },
-        {
-          "label": "桌面端 Sentry 加载逻辑 (packages/desktop/src/renderer/startup/sentry.ts 第 8 到 11 行)",
-          "url": "https://github.com/anomalyco/opencode/blob/88b03b914af94d951336b98446011de893892b75/packages/desktop/src/renderer/startup/sentry.ts#L8-L11"
-        },
-        {
-          "label": "禁用模型目录拉取运行时判断 (packages/cli/src/server-process.ts 第 117 到 121 行)",
-          "url": "https://github.com/anomalyco/opencode/blob/88b03b914af94d951336b98446011de893892b75/packages/cli/src/server-process.ts#L117-L121"
-        },
-        {
-          "label": "禁用自动更新运行时判断 (packages/cli/src/services/updater.ts 第 607 到 615 行)",
-          "url": "https://github.com/anomalyco/opencode/blob/88b03b914af94d951336b98446011de893892b75/packages/cli/src/services/updater.ts#L607-L615"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。CLI 的 OTLP 遥测仅在配置 OTEL_EXPORTER_OTLP_ENDPOINT 时触发，但源码未识别 DO_NOT_TRACK，默认存在自动更新与模型目录拉取，桌面端发布流水线配置了 VITE_SENTRY_DSN，且首页多语言 README 主推 curl | bash 管道安装；当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 启动前关闭自动更新与默认模型目录拉取，并优先从 Releases 或包管理器安装\nexport OPENCODE_DISABLE_AUTOUPDATE=1\nexport OPENCODE_DISABLE_MODELS_FETCH=1",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 3,
-      "canonical_record_sha256": "21e6074be133c1b8ed837a0e3e80a8320fcaa1e9bbdca3357a6428aff3562f93",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "chrome-devtools-mcp-6428973",
-      "slug": "chrome-devtools-mcp",
-      "repo": "ChromeDevTools/chrome-devtools-mcp",
-      "repo_url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-      "commit_sha": "64289730a64cdaaa84670b49733e74d95089bc2d",
-      "tested_commit_sha": "64289730a64cdaaa84670b49733e74d95089bc2d",
-      "short_sha": "6428973",
-      "tested_month": "2026-11",
-      "category": "C4 Agent Frameworks",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 59898,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓共 22 处平台条件跳测（1 处 Windows 权限 t.skip() 位于 tests/utils/files.test.ts 第 30 到 37 行，另含 21 处按操作系统条件设置的 {skip: ...} 如 tests/daemon/symlink.test.ts 第 235 行，0 处无条件跳测），CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "坦诚度高：README 第 35 到 60 行直接加粗写明默认开启统计、CrUX 上报与更新检查及全部关闭开关"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "启动即默认调用 ClearcutLogger 上报、检查 npm 更新并在性能追踪时发送 CrUX URL，且 0 处 DO_NOT_TRACK 处理；用量统计支持环境变量 / --no-usage-statistics / JSON 配置 usageStatistics: false，CrUX 支持 --no-performance-crux 或 JSON 配置 performanceCrux: false，更新检查需设 CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "无 curl | sh 脚本，但 README 第 76 到 77 行推荐使用未锁版本的 npx -y @latest 动态拉取"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "2b5547d3da32d7aee2443819a0a93bf1f010913a61c3ff1ee9b87765164f3726",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/chrome-devtools-mcp.svg",
-      "headline_zh": "Google 官方 MCP 工具：文档坦白写明默认开 Clearcut 与更新/CrUX 外联，全仓含 22 处平台条件跳测（0 无条件跳测），不认 DO_NOT_TRACK",
-      "evidence_links": [
-        {
-          "label": "首页加粗披露默认统计与关闭开关 (README.md 第 35 到 60 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/README.md#L35-L60"
-        },
-        {
-          "label": "启动默认触发 Clearcut 上报 (src/bin/chrome-devtools-mcp-main.ts 第 91 到 92 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/src/bin/chrome-devtools-mcp-main.ts#L91-L92"
-        },
-        {
-          "label": "JSON 配置文件与 CLI 合并及 CrUX/统计开关 (src/config/ConfigParser.ts 第 98 到 117 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/src/config/ConfigParser.ts#L98-L117"
-        },
-        {
-          "label": "CrUX 与使用统计开关定义 (src/config/mcp-options.ts 第 191 到 203 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/src/config/mcp-options.ts#L191-L203"
-        },
-        {
-          "label": "npm 更新检查环境变量开关 (src/utils/check-for-updates.ts 第 27 到 30 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/src/utils/check-for-updates.ts#L27-L30"
-        },
-        {
-          "label": "Windows 权限 t.skip() (tests/utils/files.test.ts 第 30 到 37 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/tests/utils/files.test.ts#L30-L37"
-        },
-        {
-          "label": "平台条件 {skip: ...} 示例 (tests/daemon/symlink.test.ts 第 235 行)",
-          "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/64289730a64cdaaa84670b49733e74d95089bc2d/tests/daemon/symlink.test.ts#L235"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。该项目全仓共 22 处平台条件跳测（1 处 Windows 权限 t.skip() 位于 tests/utils/files.test.ts 第 30 到 37 行，另含 21 处按操作系统条件设置的 {skip: ...} 如 tests/daemon/symlink.test.ts 第 235 行，0 处无条件跳测），README 首页主动写明默认统计、CrUX 与 npm 更新检查；但全仓不识别通用 DO_NOT_TRACK，关闭全部三条外联路径需分别覆盖：用量统计可用 CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1（或 CI）、--no-usage-statistics 或 JSON 配置文件 usageStatistics: false 任选关闭；npm 更新检查需设 CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1；CrUX 上报可用 --no-performance-crux 或 JSON 配置文件 performanceCrux: false 任选关闭。当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 有效示例（环境变量 + CLI）：关闭更新检查、用量统计与 CrUX 全部三条外联路径\n# 说明：usageStatistics 与 performanceCrux 亦可在 --config 指定的 JSON 配置文件中设为 false（用量统计环境变量与 CLI 参数二选一即可）\nexport CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1\nexport CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1\nnpx -y chrome-devtools-mcp@latest --no-usage-statistics --no-performance-crux",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 3,
-      "canonical_record_sha256": "442b965dcf16c32d2dc410038c57c85a1486479e5928c0ba2d3f4fbdaa08150c",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    },
-    {
-      "id": "aider-5dc9490",
-      "slug": "aider",
-      "repo": "Aider-AI/aider",
-      "repo_url": "https://github.com/Aider-AI/aider",
-      "commit_sha": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
-      "tested_commit_sha": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
-      "short_sha": "5dc9490",
-      "tested_month": "2026-11",
-      "category": "C1 AI Coding Agents",
-      "ecosystem": "ai_agent",
-      "profile": "Profile A",
-      "profile_short": "Profile A",
-      "license": "Apache-2.0",
-      "stars_snapshot": 50322,
-      "relationship_disclosed": false,
-      "protocol_version": "redcrag-protocol/1.3",
-      "dimensions": {
-        "ship_truth": {
-          "state": "NOT_TESTED",
-          "short": "只读源码核查未跑沙箱；全仓仅 5 处 Windows 平台差异 @unittest.skipIf，CI 无 continue-on-error"
-        },
-        "claim_vs_code": {
-          "state": "NOT_TESTED",
-          "short": "源码核实 PostHog 统计严格在用户确认同意后才启用（analytics.py 第 85 到 99 行），与官方声明一致"
-        },
-        "outbound_default": {
-          "state": "NOT_TESTED",
-          "short": "全仓 0 处 DO_NOT_TRACK 处理，启动默认每 24 小时向 PyPI 查询新版本（运行期抓包未测）"
-        },
-        "secrets_and_install": {
-          "state": "NOT_TESTED",
-          "short": "官网安装文档第 36 行提供未固定校验和的 curl | sh 管道安装命令"
-        }
-      },
-      "computed_candidate_stars": null,
-      "official_stars": null,
-      "rating_mode": "scoped_unrated",
-      "notary_attestation": {
-        "status": "scoped_unrated"
-      },
-      "evidence_bundle_sha256": "6264f0853b6f302452fabc275805a4ec8d44a38cdd5678adbe1d29e09c6f6946",
-      "initial_monitoring_policy": "p0_archive",
-      "freshness_state": "archive_snapshot",
-      "lifecycle_overlay": {
-        "operational_state": "archive_snapshot",
-        "updated_at_utc": "2026-11-30T11:05:00Z",
-        "drift_detected_at_utc": null,
-        "drift_evidence_snapshot_path": null,
-        "drift_evidence_snapshot_sha256": null,
-        "reason": null,
-        "pinned_archive_preserved": true,
-        "revocation_notice_ref": null,
-        "public_site_badge_url": null,
-        "public_site_page_url": null,
-        "camo_purge_urls": []
-      },
-      "badge_svg": "ratings/badges/aider.svg",
-      "headline_zh": "匿名统计严格先问再开、仅 5 处平台跳测，但启动默认查 PyPI 更新且文档含 curl | sh 安装",
-      "evidence_links": [
-        {
-          "label": "PostHog 统计先问再开实现 (aider/analytics.py 第 85 到 108 行)",
-          "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/analytics.py#L85-L108"
-        },
-        {
-          "label": "启动默认查询 PyPI 更新逻辑 (aider/versioncheck.py 第 64 到 78 行)",
-          "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/versioncheck.py#L64-L78"
-        },
-        {
-          "label": "官网管道安装说明 (aider/website/docs/install.md 第 36 行)",
-          "url": "https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/website/docs/install.md#L36"
-        }
-      ],
-      "fair_note": "本轮基于锁定版本源码做只读核查（未启动容器实跑，四项运行期维度标为未测）。源码证实 PostHog 统计需要用户显式同意后才会开启，未发现偷开统计；但全仓未识别 DO_NOT_TRACK、启动默认每 24 小时请求 PyPI 检查更新，且官网安装文档包含 curl | sh 管道命令。当前仅公开 P0 只读归档证据，未展示正式星级。",
-      "mitigation_cmds": "# 永久关闭统计询问与启动版本检查，并建议通过 pipx 安装\naider --analytics-disable --no-check-update",
-      "assessment_track": "static_source_only",
-      "effective_dimensions": {
-        "ship_truth": {
-          "state": "ADEQUATE",
-          "source": "static_source"
-        },
-        "claim_vs_code": {
-          "state": "GOOD",
-          "source": "static_source"
-        },
-        "outbound_default": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        },
-        "secrets_and_install": {
-          "state": "MARGINAL",
-          "source": "static_source"
-        }
-      },
-      "preview_stars": 3,
-      "canonical_record_sha256": "f623c830ac657d3ae6a81786fc1e53076e748304c9e46abe7772b73c92585615",
-      "runtime_summary": {
-        "runner_kind": null,
-        "suite_id": null,
-        "protocol_clause": null,
-        "external_per_case_exec_proof_status": null,
-        "passed": null,
-        "failed": null,
-        "skipped": null,
-        "confirmed_runtime_observations": null,
-        "runs_summary": {}
-      }
-    }
-  ]
+  "record_count": 15,
+  "historical_record_count": 0,
+  "catalog_lite_rel": "ratings/catalog-lite.json",
+  "catalog_lite_sha256": "37d0d5b92c7d03e4f2c9bbdf130e09205caef34929bacb7a57a95a95f22351cb",
+  "modified_csv_sha256": "501789a3e4118e6dfa5c25a183616de687de6d601c7549b8aa5daf6c08db25d1",
+  "all_jsonl_gz_sha256": "cf15468eb65682a31841872ce38167cb60c20d6b47bbe6c8d94ce34167a076ba"
 }
 </script>
   <!-- REDCRAG_RATINGS_DATA_END -->
@@ -4873,20 +2797,49 @@
         return node;
       }
 
+      var HEX64_RE = /^[0-9a-f]{64}$/;
+      var PAGE_SIZE = 25;
       var rawJsonNode = document.getElementById('redcrag-ratings-json');
-      var payloadData = rawJsonNode ? JSON.parse(rawJsonNode.textContent) : { records: [], historical_records: [] };
-      var ALL_RECORDS = Array.isArray(payloadData.records) ? payloadData.records : [];
-      var ALL_ARCHIVES = Array.isArray(payloadData.historical_records) ? payloadData.historical_records : [];
+      var payloadData = rawJsonNode ? JSON.parse(rawJsonNode.textContent) : {};
+      var ALL_RECORDS = [];
+      var HISTORICAL_INDEX = {};
+      var VERIFIED_RECORD_CACHE = {};
+      var CATALOG_STATE = 'loading';
+      var CATALOG_ERROR = null;
+      var DRAWER_LOAD_SEQ = 0;
       var LEDGER = (payloadData && payloadData.transparency_ledger) || {};
+
+      var showcaseSectionEl = document.getElementById('ratings-showcase');
+      if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', CATALOG_STATE);
 
       var ledgerStripEl = document.getElementById('ledger-summary-strip');
       if (ledgerStripEl) {
+        var totalLedger = LEDGER.audited_repos_total != null ? LEDGER.audited_repos_total : (payloadData.record_count != null ? payloadData.record_count : 0);
         ledgerStripEl.textContent =
-          '透明分母账本：已核查 ' + (LEDGER.audited_repos_total != null ? LEDGER.audited_repos_total : ALL_RECORDS.length)
+          '透明分母账本：已核查 ' + totalLedger
           + ' 仓 · 4/4 待公证 ' + (LEDGER.complete_4_of_4_pending_notary != null ? LEDGER.complete_4_of_4_pending_notary : 0)
           + ' · 局部/源码未评级 ' + (LEDGER.scoped_unrated_count != null ? LEDGER.scoped_unrated_count : 0)
           + ' · 正式签发 ' + (LEDGER.official_rated_count != null ? LEDGER.official_rated_count : 0)
           + ' · 外部申请数 UNKNOWN · 首次达标率 UNKNOWN · 私下整改数 UNKNOWN';
+      }
+
+      function computeSha256HexStrict(arrayBuffer) {
+        if (!window.crypto || !window.crypto.subtle || typeof window.crypto.subtle.digest !== 'function') {
+          return Promise.reject(new Error('WEBCRYPTO_UNAVAILABLE'));
+        }
+        return window.crypto.subtle.digest('SHA-256', arrayBuffer).then(function (digestBuf) {
+          return bytesToHex(new Uint8Array(digestBuf));
+        });
+      }
+
+      function decodeUtf8Strict(arrayBuffer) {
+        if (typeof TextDecoder !== 'undefined') {
+          return new TextDecoder('utf-8', { fatal: true }).decode(arrayBuffer);
+        }
+        var bytes = new Uint8Array(arrayBuffer);
+        var s = '';
+        for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return decodeURIComponent(escape(s));
       }
 
       var DIM_SHORT = [
@@ -4927,7 +2880,7 @@
       function getFormalDim(rec, key) {
         var formal = rec.dimensions && rec.dimensions[key];
         if (formal && (formal.state || formal.status)) {
-          return { state: formal.state || formal.status, short: formal.short || '暂无详情。' };
+          return { state: formal.state || formal.status, short: formal.short || '' };
         }
         return { state: 'NOT_TESTED', short: '未在沙箱实测 (NOT_TESTED)。' };
       }
@@ -4948,6 +2901,7 @@
             shortStatus: isRevArch ? '已撤销归档' : '历史归档',
             reason: isRevArch ? String(am.reason || ov.reason || '触发撤章') : '',
             noticeRef: isRevArch ? String(am.revocation_notice_ref || ov.revocation_notice_ref || 'UNKNOWN') : '',
+            revokedAt: isRevArch ? String(am.revoked_at_utc || '') : '',
             archivedAt: String(am.archived_at || ''),
             supersededBy: String(am.superseded_by_id || '')
           };
@@ -4964,6 +2918,7 @@
             shortStatus: isPend ? '4/4 待公证' : 'Scoped Check（未评级）',
             reason: '',
             noticeRef: '',
+            revokedAt: '',
             archivedAt: '',
             supersededBy: ''
           };
@@ -4973,21 +2928,21 @@
             isHistory: false, isRevoked: true, isStale: false, showStars: false, officialStars: null,
             labelZh: '已撤销（REVOKED · 零星）', shortStatus: '已撤销',
             reason: String(ov.reason || ''), noticeRef: String(ov.revocation_notice_ref || ''),
-            archivedAt: '', supersededBy: ''
+            revokedAt: '', archivedAt: '', supersededBy: ''
           };
         }
         if (opState === 'stale') {
           return {
             isHistory: false, isRevoked: false, isStale: true, showStars: false, officialStars: null,
             labelZh: '待复测（STALE · 原星暂停）', shortStatus: '待复测',
-            reason: '', noticeRef: '', archivedAt: '', supersededBy: ''
+            reason: '', noticeRef: '', revokedAt: '', archivedAt: '', supersededBy: ''
           };
         }
         var oStars = typeof rec.official_stars === 'number' ? rec.official_stars : 0;
         return {
           isHistory: false, isRevoked: false, isStale: false, showStars: oStars >= 1 && oStars <= 5, officialStars: oStars,
           labelZh: 'P1 现行公证签发 · ' + oStars + '/5', shortStatus: oStars + '/5 已公证',
-          reason: '', noticeRef: '', archivedAt: '', supersededBy: ''
+          reason: '', noticeRef: '', revokedAt: '', archivedAt: '', supersededBy: ''
         };
       }
 
@@ -5061,11 +3016,14 @@
       var state = {
         filter: 'all',
         query: '',
-        selectedId: null
+        selectedId: null,
+        showcasePage: 1,
+        matrixPage: 1
       };
 
       var cardsRow = document.getElementById('ratings-cards-row');
       var dotsEl = document.getElementById('carousel-dots');
+      var showcasePaginationEl = document.getElementById('showcase-pagination');
       var prevBtn = document.getElementById('btn-carousel-prev');
       var nextBtn = document.getElementById('btn-carousel-next');
       var countLabel = document.getElementById('ratings-count-label');
@@ -5074,6 +3032,7 @@
       var clearChipBtn = document.getElementById('btn-clear-chip');
       var matrixSection = document.getElementById('ratings-matrix-section');
       var matrixBody = document.getElementById('ratings-matrix-body');
+      var matrixPaginationEl = document.getElementById('matrix-pagination');
       var matrixSearch = document.getElementById('matrix-search');
       var matrixCategory = document.getElementById('matrix-category');
       var matrixMode = document.getElementById('matrix-mode');
@@ -5116,9 +3075,12 @@
 
       closeProjectDrawer = function (restoreFocusAndScroll) {
         if (!projectDrawerEl || projectDrawerEl.hidden) return;
+        DRAWER_LOAD_SEQ++;
         projectDrawerEl.classList.remove('is-open');
         if (projectDrawerBackdrop) projectDrawerBackdrop.classList.remove('is-open');
         projectDrawerEl.hidden = true;
+        projectDrawerEl.removeAttribute('data-drawer-state');
+        projectDrawerEl.removeAttribute('data-error-code');
         projectDrawerEl.textContent = '';
         state.selectedId = null;
         cardsRow.querySelectorAll('.rating-card').forEach(function (c) {
@@ -5164,10 +3126,172 @@
 
         if (state.query) {
           var q = state.query.toLowerCase();
-          var hay = [rec.slug, rec.repo, rec.headline_zh, rec.category, rec.ecosystem, rec.fair_note].join(' ').toLowerCase();
+          var dimShorts = DIM_SHORT.map(function (d) { return getFormalDim(rec, d.key).short; }).join(' ');
+          var hay = [rec.slug, rec.repo, rec.headline_zh, rec.category, rec.ecosystem, rec.license, dimShorts].join(' ').toLowerCase();
           if (hay.indexOf(q) === -1) return false;
         }
         return true;
+      }
+
+      function prepareDrawerShell(titleText, triggerEl) {
+        if (!projectDrawerEl) return null;
+        if (drawer && drawer.classList.contains('is-open')) {
+          closeDrawer(false);
+        }
+        if (projectDrawerEl.hidden) {
+          savedProjectDrawerScrollY = window.scrollY;
+          lastFocusBeforeProjectDrawer = triggerEl || document.activeElement;
+        } else if (triggerEl) {
+          lastFocusBeforeProjectDrawer = triggerEl;
+        }
+        projectDrawerEl.textContent = '';
+        var topBar = createEl('div', 'pd-top-bar');
+        var titleWrap = createEl('div');
+        titleWrap.appendChild(createEl('h3', 'pd-title', titleText || '项目档案'));
+        topBar.appendChild(titleWrap);
+        var closeBtn = createEl('button', 'pd-close-btn', '关闭抽屉 ×');
+        closeBtn.type = 'button';
+        closeBtn.id = 'btn-close-project-drawer';
+        closeBtn.setAttribute('aria-label', '关闭项目详情抽屉');
+        closeBtn.addEventListener('click', function () {
+          closeProjectDrawer(true);
+        });
+        topBar.appendChild(closeBtn);
+        projectDrawerEl.appendChild(topBar);
+        projectDrawerEl.hidden = false;
+        requestAnimationFrame(function () {
+          projectDrawerEl.classList.add('is-open');
+          if (projectDrawerBackdrop) projectDrawerBackdrop.classList.add('is-open');
+        });
+        return closeBtn;
+      }
+
+      function renderDrawerErrorState(entryMeta, errorCode, message, triggerEl) {
+        var closeBtn = prepareDrawerShell(entryMeta.slug || '加载失败', triggerEl);
+        if (!projectDrawerEl) return;
+        projectDrawerEl.setAttribute('data-drawer-state', 'error');
+        projectDrawerEl.setAttribute('data-error-code', String(errorCode || 'RECORD_LOAD_ERROR'));
+        var errBox = createEl('div', 'pd-error-box');
+        errBox.setAttribute('role', 'alert');
+        errBox.appendChild(createEl('strong', '', '详情档案安全校验失败（' + String(errorCode) + '）'));
+        errBox.appendChild(createEl('p', '', String(message || '无法核验详情 JSON 的完整性，已拒绝显示未验真数据。')));
+        var btnRow = createEl('div', 'pd-cta-row');
+        var retryBtn = createEl('button', 'pd-action-btn is-primary', '重试加载');
+        retryBtn.type = 'button';
+        retryBtn.id = 'btn-drawer-retry';
+        retryBtn.addEventListener('click', function () {
+          loadAndOpenProjectDrawer(entryMeta, triggerEl);
+        });
+        btnRow.appendChild(retryBtn);
+        errBox.appendChild(btnRow);
+        projectDrawerEl.appendChild(errBox);
+        if (closeBtn) closeBtn.focus({ preventScroll: true });
+      }
+
+      function loadAndOpenProjectDrawer(entryMeta, triggerEl) {
+        if (!entryMeta || !projectDrawerEl) return;
+        var mySeq = ++DRAWER_LOAD_SEQ;
+        var expectedSlug = typeof entryMeta.slug === 'string' ? entryMeta.slug : '';
+        var expectedId = typeof entryMeta.id === 'string' ? entryMeta.id : '';
+        var expectedSha = typeof entryMeta.expectedSha === 'string' ? entryMeta.expectedSha : '';
+        var isHist = !!entryMeta.isHistory;
+        var expectedPath = isHist
+          ? ('projects/' + expectedSlug + '/history/' + expectedId + '/record.json')
+          : ('projects/' + expectedSlug + '/record.json');
+        var reqPath = typeof entryMeta.path === 'string' ? entryMeta.path : expectedPath;
+
+        if (!SAFE_FDO_COMPONENT_RE.test(expectedSlug) || !SAFE_FDO_COMPONENT_RE.test(expectedId)) {
+          renderDrawerErrorState(entryMeta, 'INVALID_FDO_COMPONENT', '项目 slug 或 id 格式不符合安全白名单。', triggerEl);
+          return;
+        }
+        if (reqPath !== expectedPath) {
+          renderDrawerErrorState(entryMeta, 'INVALID_RECORD_PATH', '记录路径与标准 FDO 路径不一致。', triggerEl);
+          return;
+        }
+        if (!HEX64_RE.test(expectedSha)) {
+          renderDrawerErrorState(entryMeta, 'MISSING_RECORD_SHA256', '目录缺少有效的 64 位 SHA-256 指纹。', triggerEl);
+          return;
+        }
+
+        var cacheKey = expectedSha + ':' + expectedSlug + ':' + expectedId;
+        if (VERIFIED_RECORD_CACHE[cacheKey]) {
+          state.selectedId = expectedId;
+          openProjectDrawer({ rec: VERIFIED_RECORD_CACHE[cacheKey], archiveMeta: entryMeta.archiveMeta || null, isHistory: isHist }, triggerEl);
+          return;
+        }
+
+        state.selectedId = expectedId;
+        var closeBtn = prepareDrawerShell(expectedSlug, triggerEl);
+        projectDrawerEl.setAttribute('data-drawer-state', 'loading');
+        projectDrawerEl.removeAttribute('data-error-code');
+        projectDrawerEl.appendChild(createEl('div', 'pd-loading-box', '正在按指纹加载并核验 ' + reqPath + '…'));
+        if (closeBtn) closeBtn.focus({ preventScroll: true });
+
+        var fetchUrl = './' + reqPath + '?v=' + expectedSha.slice(0, 12);
+        fetch(fetchUrl)
+          .then(function (resp) {
+            if (!resp.ok) {
+              var httpErr = new Error('HTTP_' + resp.status);
+              httpErr.code = 'HTTP_ERROR';
+              throw httpErr;
+            }
+            return resp.arrayBuffer();
+          })
+          .then(function (buf) {
+            return computeSha256HexStrict(buf).then(function (actualSha) {
+              if (actualSha !== expectedSha) {
+                var digestErr = new Error('RECORD_DIGEST_MISMATCH');
+                digestErr.code = 'RECORD_DIGEST_MISMATCH';
+                throw digestErr;
+              }
+              var parsed;
+              try {
+                parsed = JSON.parse(decodeUtf8Strict(buf));
+              } catch (e) {
+                var parseErr = new Error('RECORD_PARSE_ERROR');
+                parseErr.code = 'RECORD_PARSE_ERROR';
+                throw parseErr;
+              }
+              if (!parsed || typeof parsed !== 'object') {
+                var objErr = new Error('RECORD_PARSE_ERROR');
+                objErr.code = 'RECORD_PARSE_ERROR';
+                throw objErr;
+              }
+              if (
+                typeof parsed.slug !== 'string' ||
+                typeof parsed.id !== 'string' ||
+                !SAFE_FDO_COMPONENT_RE.test(parsed.slug) ||
+                !SAFE_FDO_COMPONENT_RE.test(parsed.id) ||
+                parsed.slug !== expectedSlug ||
+                parsed.id !== expectedId
+              ) {
+                var idErr = new Error('RECORD_IDENTITY_MISMATCH');
+                idErr.code = 'RECORD_IDENTITY_MISMATCH';
+                throw idErr;
+              }
+              return parsed;
+            });
+          })
+          .then(function (verifiedRec) {
+            VERIFIED_RECORD_CACHE[cacheKey] = verifiedRec;
+            if (mySeq !== DRAWER_LOAD_SEQ || projectDrawerEl.hidden) return;
+            openProjectDrawer({ rec: verifiedRec, archiveMeta: entryMeta.archiveMeta || null, isHistory: isHist }, triggerEl);
+          })
+          .catch(function (err) {
+            if (mySeq !== DRAWER_LOAD_SEQ || projectDrawerEl.hidden) return;
+            var code = (err && (err.code || err.message)) || 'RECORD_LOAD_ERROR';
+            if (code === 'WEBCRYPTO_UNAVAILABLE') {
+              renderDrawerErrorState(entryMeta, 'WEBCRYPTO_UNAVAILABLE', '当前浏览器环境缺少 WebCrypto SHA-256（crypto.subtle），为防止显示未验真内容，已拒绝渲染。', triggerEl);
+            } else if (code === 'RECORD_DIGEST_MISMATCH') {
+              renderDrawerErrorState(entryMeta, 'RECORD_DIGEST_MISMATCH', '拉取到的详情 JSON 原始字节 SHA-256 与目录签名摘要不匹配，已阻断渲染。', triggerEl);
+            } else if (code === 'RECORD_IDENTITY_MISMATCH') {
+              renderDrawerErrorState(entryMeta, 'RECORD_IDENTITY_MISMATCH', '返回档案的 slug 或 id 与请求目标不一致，疑似缓存串档，已阻断渲染。', triggerEl);
+            } else if (code === 'RECORD_PARSE_ERROR') {
+              renderDrawerErrorState(entryMeta, 'RECORD_PARSE_ERROR', '详情 JSON 格式或 UTF-8 编码非法，无法安全展示。', triggerEl);
+            } else {
+              renderDrawerErrorState(entryMeta, 'HTTP_ERROR', '无法读取项目详情档案（' + String(code) + '），请稍后点击重试。', triggerEl);
+            }
+          });
       }
 
       function openProjectDrawer(entry, triggerEl) {
@@ -5190,6 +3314,8 @@
         var hideUnnotarized = isP0Phase(rec, isHist) || disp.isRevoked || disp.isStale;
 
         state.selectedId = rec.id;
+        projectDrawerEl.setAttribute('data-drawer-state', 'ready');
+        projectDrawerEl.removeAttribute('data-error-code');
         projectDrawerEl.textContent = '';
 
         // Header bar
@@ -5223,7 +3349,11 @@
         if (disp.isRevoked) {
           var revBox = createEl('div', 'pd-alert is-revoked');
           revBox.setAttribute('role', 'alert');
-          revBox.textContent = '已撤销（REVOKED · 零星）：' + disp.reason + ' ｜ 公告参照：' + disp.noticeRef;
+          revBox.textContent =
+            '已撤销（REVOKED · 零星）：' + disp.reason
+            + ' ｜ 公告参照：' + disp.noticeRef
+            + (disp.revokedAt ? (' ｜ 撤章时间：' + disp.revokedAt) : '')
+            + (disp.supersededBy ? (' ｜ 接续版本：' + disp.supersededBy) : '');
           projectDrawerEl.appendChild(revBox);
         } else if (isHist) {
           var histBox = createEl('div', 'pd-alert');
@@ -5354,6 +3484,38 @@
         closeBtn.focus({ preventScroll: true });
       }
 
+      function renderPaginationControls(containerEl, currentPage, totalPages, totalItems, onPageChange) {
+        if (!containerEl) return;
+        containerEl.textContent = '';
+        if (totalItems <= PAGE_SIZE) {
+          containerEl.hidden = true;
+          return;
+        }
+        containerEl.hidden = false;
+        var startIdx = (currentPage - 1) * PAGE_SIZE + 1;
+        var endIdx = Math.min(totalItems, currentPage * PAGE_SIZE);
+
+        var prevPageBtn = createEl('button', 'pagination-btn', '← 上一页');
+        prevPageBtn.type = 'button';
+        prevPageBtn.disabled = currentPage <= 1;
+        prevPageBtn.addEventListener('click', function () {
+          if (currentPage > 1) onPageChange(currentPage - 1);
+        });
+        containerEl.appendChild(prevPageBtn);
+
+        containerEl.appendChild(
+          createEl('span', 'pagination-meta', '第 ' + currentPage + ' / ' + totalPages + ' 页（第 ' + startIdx + '–' + endIdx + ' / 共 ' + totalItems + ' 项）')
+        );
+
+        var nextPageBtn = createEl('button', 'pagination-btn', '下一页 →');
+        nextPageBtn.type = 'button';
+        nextPageBtn.disabled = currentPage >= totalPages;
+        nextPageBtn.addEventListener('click', function () {
+          if (currentPage < totalPages) onPageChange(currentPage + 1);
+        });
+        containerEl.appendChild(nextPageBtn);
+      }
+
       function updateCarouselControls() {
         var maxScroll = Math.max(0, cardsRow.scrollWidth - cardsRow.clientWidth - 4);
         var current = cardsRow.scrollLeft;
@@ -5371,8 +3533,57 @@
       }
 
       function renderCarouselAndChip() {
+        cardsRow.textContent = '';
+        dotsEl.textContent = '';
+        if (showcasePaginationEl) showcasePaginationEl.hidden = true;
+
+        if (CATALOG_STATE === 'file_offline') {
+          countLabel.textContent = '离线文件模式（file://）· 请通过静态 HTTP 服务浏览全库，下方 Ed25519 验签可离线使用';
+          filterChip.hidden = true;
+          var offBox = createEl('div', 'catalog-alert-banner is-offline');
+          offBox.setAttribute('role', 'status');
+          offBox.appendChild(createEl('strong', '', '当前为双击本地文件打开模式（file://）'));
+          offBox.appendChild(createEl('p', '', '浏览器安全策略会拦截 file:// 协议下的索引 JSON 按需读取。如需完整浏览全部实测卡片与详情抽屉，请访问公开官网 https://joy7758.github.io/redcrag/ ，或在项目静态目录运行 python3 -m http.server 8000 后通过 http://127.0.0.1:8000/ 打开。'));
+          var demoLink = createEl('a', 'btn-yellow', '前往下方体验纯 JS 离线防伪公章验签 →');
+          demoLink.href = '#private-demo';
+          offBox.appendChild(demoLink);
+          cardsRow.appendChild(offBox);
+          updateCarouselControls();
+          return;
+        }
+
+        if (CATALOG_STATE === 'loading') {
+          countLabel.textContent = '正在核验并加载实测索引目录…';
+          filterChip.hidden = true;
+          updateCarouselControls();
+          return;
+        }
+
+        if (CATALOG_STATE === 'error') {
+          countLabel.textContent = '实测索引目录未通过安全校验（已失败关闭）';
+          filterChip.hidden = true;
+          var errBanner = createEl('div', 'catalog-alert-banner');
+          errBanner.setAttribute('role', 'alert');
+          errBanner.setAttribute('data-error-code', String((CATALOG_ERROR && CATALOG_ERROR.code) || 'CATALOG_LOAD_ERROR'));
+          errBanner.appendChild(createEl('strong', '', '目录安全验证未通过（' + String((CATALOG_ERROR && CATALOG_ERROR.code) || 'CATALOG_LOAD_ERROR') + '）'));
+          errBanner.appendChild(createEl('p', '', String((CATALOG_ERROR && CATALOG_ERROR.message) || '无法确认目录文件 SHA-256 与当前页面一致，已拒绝加载列表数据。')));
+          var reloadBtn = createEl('button', 'btn-outline-pill', '重新校验并加载目录');
+          reloadBtn.type = 'button';
+          reloadBtn.id = 'btn-reload-catalog';
+          reloadBtn.addEventListener('click', loadCatalogLite);
+          errBanner.appendChild(reloadBtn);
+          cardsRow.appendChild(errBanner);
+          updateCarouselControls();
+          return;
+        }
+
         var filtered = ALL_RECORDS.filter(matchesMainFilter);
-        countLabel.textContent = '第 1–2 批公开档案 · 显示 ' + filtered.length + ' / ' + ALL_RECORDS.length + ' 个项目（P0 只读证据归档，不显示未公证星级）';
+        var totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+        if (state.showcasePage > totalPages) state.showcasePage = totalPages;
+        if (state.showcasePage < 1) state.showcasePage = 1;
+        var pageItems = filtered.slice((state.showcasePage - 1) * PAGE_SIZE, state.showcasePage * PAGE_SIZE);
+
+        countLabel.textContent = '公开档案库 · 匹配 ' + filtered.length + ' / ' + ALL_RECORDS.length + ' 个项目（第 ' + state.showcasePage + '/' + totalPages + ' 页 · P0 只读证据归档，不显示未公证星级）';
 
         if (state.filter !== 'all' || state.query) {
           var parts = [];
@@ -5383,9 +3594,6 @@
         } else {
           filterChip.hidden = true;
         }
-
-        cardsRow.textContent = '';
-        dotsEl.textContent = '';
 
         if (!filtered.length) {
           var empty = createEl('div', 'empty-state-card');
@@ -5403,7 +3611,7 @@
           return;
         }
 
-        filtered.forEach(function (rec) {
+        pageItems.forEach(function (rec) {
           var card = document.createElement('article');
           card.className = 'rating-card' + (state.selectedId === rec.id ? ' is-selected' : '');
           card.setAttribute('data-record-id', String(rec.id || ''));
@@ -5412,7 +3620,7 @@
           card.setAttribute('role', 'button');
           var disp = getStatusDisplay(rec, null, false);
           var tb = trackBadgeInfo(rec);
-          card.setAttribute('aria-label', String(rec.slug || '') + ' 实测档案，' + disp.labelZh + '，按回车或点击打开右侧详情抽屉');
+          card.setAttribute('aria-label', String(rec.slug || '') + ' 实测档案，' + disp.labelZh + '，按回车或点击加载右侧详情抽屉');
 
           var orgRow = createEl('div', 'rc-org-row');
           orgRow.appendChild(createEl('span', '', String(rec.repo || '') + ' · ' + String(ECO_LABELS[rec.ecosystem] || rec.category || '')));
@@ -5437,7 +3645,14 @@
             if (SAFE_FDO_COMPONENT_RE.test(rec.slug || '')) {
               history.pushState(null, '', '#project-' + rec.slug);
             }
-            openProjectDrawer({ rec: rec, archiveMeta: null, isHistory: false }, card);
+            loadAndOpenProjectDrawer({
+              slug: rec.slug,
+              id: rec.id,
+              expectedSha: rec.record_json_sha256,
+              path: 'projects/' + rec.slug + '/record.json',
+              archiveMeta: null,
+              isHistory: false
+            }, card);
             cardsRow.querySelectorAll('.rating-card').forEach(function (c) {
               c.classList.toggle('is-selected', c === card);
             });
@@ -5453,9 +3668,15 @@
           cardsRow.appendChild(card);
         });
 
-        var pageCount = Math.max(1, Math.min(filtered.length, Math.ceil(filtered.length / 3)));
-        if (pageCount > 1) {
-          for (var p = 0; p < pageCount; p++) {
+        renderPaginationControls(showcasePaginationEl, state.showcasePage, totalPages, filtered.length, function (nextPage) {
+          state.showcasePage = nextPage;
+          cardsRow.scrollLeft = 0;
+          renderCarouselAndChip();
+        });
+
+        var dotCount = Math.max(1, Math.min(pageItems.length, Math.ceil(pageItems.length / 3)));
+        if (dotCount > 1) {
+          for (var p = 0; p < dotCount; p++) {
             (function (pageIdx) {
               var dot = document.createElement('button');
               dot.type = 'button';
@@ -5463,7 +3684,7 @@
               dot.setAttribute('aria-label', '第 ' + (pageIdx + 1) + ' 组实测项目');
               dot.addEventListener('click', function () {
                 var maxScroll = Math.max(0, cardsRow.scrollWidth - cardsRow.clientWidth);
-                cardsRow.scrollTo({ left: (pageIdx / (pageCount - 1)) * maxScroll, behavior: 'smooth' });
+                cardsRow.scrollTo({ left: (pageIdx / (dotCount - 1)) * maxScroll, behavior: 'smooth' });
               });
               dotsEl.appendChild(dot);
             })(p);
@@ -5483,6 +3704,7 @@
 
       function setFilter(filterKey, scrollToShowcase) {
         state.filter = filterKey;
+        state.showcasePage = 1;
         document.querySelectorAll('#ecosystem-tiles .brand-tile').forEach(function (t) {
           var match = t.getAttribute('data-filter') === filterKey;
           t.classList.toggle('is-active', match);
@@ -5497,6 +3719,7 @@
       function resetAllFilters() {
         state.filter = 'all';
         state.query = '';
+        state.showcasePage = 1;
         headerSearchInput.value = '';
         heroSearchInput.value = '';
         setFilter('all', false);
@@ -5518,6 +3741,7 @@
         tile.addEventListener('click', function () {
           var spec = tile.getAttribute('data-explore-filter');
           state.query = '';
+          state.showcasePage = 1;
           headerSearchInput.value = '';
           heroSearchInput.value = '';
           setFilter(spec, true);
@@ -5535,6 +3759,7 @@
 
       function applySearchQuery(val, scroll) {
         state.query = (val || '').trim();
+        state.showcasePage = 1;
         headerSearchInput.value = state.query;
         heroSearchInput.value = state.query;
         renderCarouselAndChip();
@@ -5554,6 +3779,12 @@
       heroSearchInput.addEventListener('input', function () { applySearchQuery(heroSearchInput.value, false); });
 
       function renderMatrix() {
+        matrixBody.textContent = '';
+        if (matrixPaginationEl) matrixPaginationEl.hidden = true;
+        if (CATALOG_STATE !== 'ready') {
+          matrixCount.textContent = CATALOG_STATE === 'loading' ? '目录加载中…' : '目录不可用';
+          return;
+        }
         var q = (matrixSearch.value || '').trim().toLowerCase();
         var eco = matrixCategory.value;
         var mode = matrixMode.value;
@@ -5564,7 +3795,8 @@
           if (mode === 'sandbox' && rec.assessment_track === 'static_source_only') return false;
           if (mode === 'static-only' && rec.assessment_track !== 'static_source_only') return false;
           if (q) {
-            var h = [rec.slug, rec.repo, rec.headline_zh, rec.category].join(' ').toLowerCase();
+            var dimShorts = DIM_SHORT.map(function (d) { return getFormalDim(rec, d.key).short; }).join(' ');
+            var h = [rec.slug, rec.repo, rec.headline_zh, rec.category, rec.ecosystem, rec.license, dimShorts].join(' ').toLowerCase();
             if (h.indexOf(q) === -1) return false;
           }
           return true;
@@ -5579,9 +3811,13 @@
           return String(a.slug).localeCompare(String(b.slug));
         });
 
-        matrixCount.textContent = '共匹配 ' + list.length + ' 项';
-        matrixBody.textContent = '';
-        list.forEach(function (rec) {
+        var totalMatrixPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+        if (state.matrixPage > totalMatrixPages) state.matrixPage = totalMatrixPages;
+        if (state.matrixPage < 1) state.matrixPage = 1;
+        var matrixPageItems = list.slice((state.matrixPage - 1) * PAGE_SIZE, state.matrixPage * PAGE_SIZE);
+
+        matrixCount.textContent = '共匹配 ' + list.length + ' 项（第 ' + state.matrixPage + '/' + totalMatrixPages + ' 页）';
+        matrixPageItems.forEach(function (rec) {
           var tr = document.createElement('tr');
           tr.setAttribute('tabindex', '0');
           var tdRepo = createEl('td');
@@ -5616,7 +3852,14 @@
             if (SAFE_FDO_COMPONENT_RE.test(rec.slug || '')) {
               history.pushState(null, '', '#project-' + rec.slug);
             }
-            openProjectDrawer({ rec: rec, archiveMeta: null, isHistory: false }, tr);
+            loadAndOpenProjectDrawer({
+              slug: rec.slug,
+              id: rec.id,
+              expectedSha: rec.record_json_sha256,
+              path: 'projects/' + rec.slug + '/record.json',
+              archiveMeta: null,
+              isHistory: false
+            }, tr);
             renderCarouselAndChip();
           }
 
@@ -5629,38 +3872,73 @@
           });
           matrixBody.appendChild(tr);
         });
+
+        renderPaginationControls(matrixPaginationEl, state.matrixPage, totalMatrixPages, list.length, function (nextPage) {
+          state.matrixPage = nextPage;
+          renderMatrix();
+        });
       }
 
       btnViewAllRatings.addEventListener('click', function () {
         matrixSection.hidden = !matrixSection.hidden;
         var isOpen = !matrixSection.hidden;
         btnViewAllRatings.setAttribute('aria-expanded', String(isOpen));
-        btnViewAllRatings.textContent = isOpen ? '收起全部对比矩阵' : '查看全部 7 项对比矩阵';
+        btnViewAllRatings.textContent = isOpen ? '收起全部对比矩阵' : ('查看全部 ' + (ALL_RECORDS.length || payloadData.record_count || '') + ' 项对比矩阵');
         if (isOpen) {
           renderMatrix();
           matrixSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
       });
       [matrixSearch, matrixCategory, matrixMode, matrixSort].forEach(function (el) {
-        el.addEventListener('input', renderMatrix);
-        el.addEventListener('change', renderMatrix);
+        function onMatrixFilterChange() {
+          state.matrixPage = 1;
+          renderMatrix();
+        }
+        el.addEventListener('input', onMatrixFilterChange);
+        el.addEventListener('change', onMatrixFilterChange);
       });
 
       function resolveEntryFromHash(hash) {
-        if (!hash) return null;
+        if (!hash || CATALOG_STATE !== 'ready') return null;
         if (hash.indexOf('#project-') === 0) {
           var slug = hash.slice('#project-'.length);
           if (!SAFE_FDO_COMPONENT_RE.test(slug)) return null;
           var curBySlug = ALL_RECORDS.find(function (r) { return r.slug === slug; });
-          return curBySlug ? { rec: curBySlug, archiveMeta: null, isHistory: false } : null;
+          if (!curBySlug) return null;
+          return {
+            slug: curBySlug.slug,
+            id: curBySlug.id,
+            expectedSha: curBySlug.record_json_sha256,
+            path: 'projects/' + curBySlug.slug + '/record.json',
+            archiveMeta: null,
+            isHistory: false
+          };
         }
         if (hash.indexOf('#rating-') === 0) {
           var id = hash.slice('#rating-'.length);
           if (!SAFE_FDO_COMPONENT_RE.test(id)) return null;
           var curById = ALL_RECORDS.find(function (r) { return r.id === id; });
-          if (curById) return { rec: curById, archiveMeta: null, isHistory: false };
-          var arch = ALL_ARCHIVES.find(function (item) { return item && item.record && item.record.id === id; });
-          if (arch) return { rec: arch.record, archiveMeta: arch.archive_meta || null, isHistory: true };
+          if (curById) {
+            return {
+              slug: curById.slug,
+              id: curById.id,
+              expectedSha: curById.record_json_sha256,
+              path: 'projects/' + curById.slug + '/record.json',
+              archiveMeta: null,
+              isHistory: false
+            };
+          }
+          var histMeta = HISTORICAL_INDEX && HISTORICAL_INDEX[id];
+          if (histMeta && SAFE_FDO_COMPONENT_RE.test(String(histMeta.slug || ''))) {
+            return {
+              slug: histMeta.slug,
+              id: id,
+              expectedSha: histMeta.record_json_sha256,
+              path: histMeta.path || ('projects/' + histMeta.slug + '/history/' + id + '/record.json'),
+              archiveMeta: histMeta.archive_meta || null,
+              isHistory: true
+            };
+          }
         }
         return null;
       }
@@ -5668,7 +3946,7 @@
       function applyArchiveHashRoute() {
         var found = resolveEntryFromHash(window.location.hash || '');
         if (found) {
-          openProjectDrawer(found, document.activeElement);
+          loadAndOpenProjectDrawer(found, document.activeElement);
           renderCarouselAndChip();
         } else if (projectDrawerEl && !projectDrawerEl.hidden) {
           closeProjectDrawer(false);
@@ -5677,8 +3955,105 @@
       window.addEventListener('hashchange', applyArchiveHashRoute);
       window.addEventListener('popstate', applyArchiveHashRoute);
 
-      renderCarouselAndChip();
-      applyArchiveHashRoute();
+      function fetchAndVerifyCatalogBytes(url, expectedSha, noStore) {
+        var opts = noStore ? { cache: 'no-store' } : undefined;
+        return fetch(url, opts)
+          .then(function (resp) {
+            if (!resp.ok) {
+              var httpErr = new Error('HTTP_' + resp.status);
+              httpErr.code = 'HTTP_ERROR';
+              throw httpErr;
+            }
+            return resp.arrayBuffer();
+          })
+          .then(function (buf) {
+            return computeSha256HexStrict(buf).then(function (actualSha) {
+              if (actualSha !== expectedSha) {
+                var mismatchErr = new Error('CATALOG_DIGEST_MISMATCH');
+                mismatchErr.code = 'CATALOG_DIGEST_MISMATCH';
+                throw mismatchErr;
+              }
+              var parsed;
+              try {
+                parsed = JSON.parse(decodeUtf8Strict(buf));
+              } catch (e) {
+                var parseErr = new Error('CATALOG_PARSE_ERROR');
+                parseErr.code = 'CATALOG_PARSE_ERROR';
+                throw parseErr;
+              }
+              return parsed;
+            });
+          });
+      }
+
+      function loadCatalogLite() {
+        if (window.location.protocol === 'file:') {
+          CATALOG_STATE = 'file_offline';
+          CATALOG_ERROR = null;
+          if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', CATALOG_STATE);
+          renderCarouselAndChip();
+          return;
+        }
+        var expectedCatalogSha = String((payloadData && payloadData.catalog_lite_sha256) || '');
+        var catalogRel = String((payloadData && payloadData.catalog_lite_rel) || 'ratings/catalog-lite.json');
+        if (!HEX64_RE.test(expectedCatalogSha)) {
+          CATALOG_STATE = 'error';
+          CATALOG_ERROR = { code: 'CATALOG_DIGEST_MISSING', message: '页面启动载荷缺少有效的 catalog_lite_sha256 指纹。' };
+          if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', CATALOG_STATE);
+          renderCarouselAndChip();
+          return;
+        }
+
+        CATALOG_STATE = 'loading';
+        CATALOG_ERROR = null;
+        if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', CATALOG_STATE);
+        renderCarouselAndChip();
+
+        var catalogUrl = './' + catalogRel.replace(/^\.\//, '') + '?v=' + expectedCatalogSha.slice(0, 12);
+        fetchAndVerifyCatalogBytes(catalogUrl, expectedCatalogSha, false)
+          .catch(function (err) {
+            if (err && err.code === 'CATALOG_DIGEST_MISMATCH') {
+              return fetchAndVerifyCatalogBytes(catalogUrl, expectedCatalogSha, true);
+            }
+            throw err;
+          })
+          .then(function (cat) {
+            if (!cat || !Array.isArray(cat.records)) {
+              var schemaErr = new Error('CATALOG_SCHEMA_ERROR');
+              schemaErr.code = 'CATALOG_SCHEMA_ERROR';
+              throw schemaErr;
+            }
+            ALL_RECORDS = cat.records;
+            HISTORICAL_INDEX = (cat.historical_index && typeof cat.historical_index === 'object') ? cat.historical_index : {};
+            CATALOG_STATE = 'ready';
+            CATALOG_ERROR = null;
+            if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', 'ready');
+            if (btnViewAllRatings && matrixSection && matrixSection.hidden) {
+              btnViewAllRatings.textContent = '查看全部 ' + ALL_RECORDS.length + ' 项对比矩阵';
+            }
+            renderCarouselAndChip();
+            if (matrixSection && !matrixSection.hidden) renderMatrix();
+            applyArchiveHashRoute();
+          })
+          .catch(function (err) {
+            ALL_RECORDS = [];
+            HISTORICAL_INDEX = {};
+            CATALOG_STATE = 'error';
+            var code = (err && (err.code || err.message)) || 'CATALOG_LOAD_ERROR';
+            var msg = '无法读取实测索引目录（' + String(code) + '），请刷新或点击重试。';
+            if (code === 'WEBCRYPTO_UNAVAILABLE') {
+              msg = '当前浏览器环境缺少 WebCrypto SHA-256（crypto.subtle），为防止渲染未验真目录，已拒绝加载。';
+            } else if (code === 'CATALOG_DIGEST_MISMATCH') {
+              msg = '经无缓存重试一次后，目录文件 SHA-256 仍与页面内嵌签名摘要不一致（疑似 CDN 陈旧或目录被篡改），已失败关闭。';
+            }
+            CATALOG_ERROR = { code: code, message: msg };
+            if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', 'error');
+            renderCarouselAndChip();
+            if (matrixSection && !matrixSection.hidden) renderMatrix();
+          });
+      }
+
+      loadCatalogLite();
 
       // =========================================================
       // 2. Copy Utility & CLI Platform Switcher
