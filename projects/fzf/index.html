@@ -115,12 +115,12 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="../../index.html">REDCRAG LAB · 红岩独立实测实验室</a>
-      <span style="font-size:12px;color:#D1D5DB">FDO 一项目一模块档案 · Commit 锚定不可变取证</span>
+      <span style="font-size:12px;color:#D1D5DB">开源工具独立安全档案 · 绑定对应代码版本</span>
     </div>
   </header>
 
   <main class="wrap">
-    <!-- Zone 1 -->
+    <!-- Breadcrumb Navigation -->
     <nav class="zone1-nav" aria-label="Breadcrumb">
       <div class="crumb">
         <a href="../../index.html">首页</a> &gt;
@@ -133,24 +133,24 @@
       </div>
     </nav>
 
-    <!-- Zone 2 -->
+    <!-- Project Header & Badge -->
     <section class="panel" aria-label="FDO Project Header">
       
       <div class="header-top">
         <div>
           <h1><a href="https://github.com/junegunn/fzf" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none">junegunn/fzf</a></h1>
-          <div><span class="status-pill status-pending">4/4 沙箱实测完成 · 待独立公证签发</span></div>
+          <div><span class="status-pill status-pending">4 项真机已测 · 暂未挂星</span></div>
           <div class="meta-grid">
             <span>协议：<strong>MIT</strong></span>
             <span>GitHub Stars：<strong>84,639</strong></span>
-            <span>测试轨道：<strong>4/4 沙箱动态实测 (dynamic_full)</strong></span>
-            <span>Profile：<strong>Profile A</strong></span>
-            <span>关联披露：<strong>无商业关联（独立抽测）</strong></span>
+            <span>实测方式：<strong>4 项真机沙箱全测</strong></span>
+            <span>评测标准：<strong>Profile A</strong></span>
+            <span>利益关联：<strong>无商业关联（独立抽测）</strong></span>
             <span>测试月份：<code>2026-11</code></span>
-            <span>协议规范：<a href="../../PROTOCOL.md">PROTOCOL.md (redcrag-protocol/1.3)</a></span>
+            <span>评测规则：<a href="../../PROTOCOL.md">PROTOCOL.md (redcrag-protocol/1.3)</a></span>
           </div>
           <div class="meta-grid">
-            <span>锁定 Commit SHA：<code>ed173e71e44b2a5fa6264ecf232a153dee6994d0</code>（短码 <code>@ed173e7</code>）</span>
+            <span>对应代码版本（Commit）：<code>ed173e71e44b2a5fa6264ecf232a153dee6994d0</code>（短码 <code>@ed173e7</code>）</span>
           </div>
         </div>
       </div>
@@ -162,16 +162,16 @@
       </div>
     </section>
 
-    <!-- Zone 3 -->
+    <!-- Summary and Formal Four Dimensions -->
     <section class="panel" aria-label="Summary and Formal Four Dimensions">
-      <h2>Zone 3 · 5 秒大白话总评与正式四维红绿灯</h2>
+      <h2>一句话结论与四项安全红绿灯</h2>
       <div class="headline-box">装上就能放心用的命令行标杆：断网不偷发任何数据，143 项核心测试实跑全绿，唯一扣分是有 1 条旧测试长期跳过</div>
       <div class="dim-grid"><article class="dim-card" style="--dim-color:#FF7B00">  <div class="dim-head"><span class="dim-dot" style="background:#FF7B00"></span>  <span class="dim-state">要注意 · MARGINAL</span></div>  <h3>测真伪（仓库测试与构建真实度）</h3>  <p>断网真机实跑 143 项测试全部通过；只有 2 项被跳过（1 项旧版弃用测试，1 项仅限 Windows 运行）</p></article><article class="dim-card" style="--dim-color:#16B364">  <div class="dim-head"><span class="dim-dot" style="background:#16B364"></span>  <span class="dim-state">通过 · GOOD</span></div>  <h3>言行一致（文档承诺 vs 源码行为）</h3>  <p>官网和 README 怎么写，代码就怎么跑，没有藏私货</p></article><article class="dim-card" style="--dim-color:#16B364">  <div class="dim-head"><span class="dim-dot" style="background:#16B364"></span>  <span class="dim-state">通过 · GOOD</span></div>  <h3>默认外传（安装运行静默外连与关闭开关）</h3>  <p>装完运行全程不连外网、不发统计数据，退出后也没有后台残留程序</p></article><article class="dim-card" style="--dim-color:#16B364">  <div class="dim-head"><span class="dim-dot" style="background:#16B364"></span>  <span class="dim-state">通过 · GOOD</span></div>  <h3>守边界（敏感路径读取与安装脚本合规）</h3>  <p>没有可疑安装脚本，也没乱翻本机密码和密钥文件</p></article></div>
     </section>
 
-    <!-- Zone 4 -->
+    <!-- Mitigation Commands -->
     <section class="panel" aria-label="Mitigation Commands">
-      <h2>Zone 4 · 一键避坑与安全加固操作区</h2>
+      <h2>使用前避坑与安全加固命令</h2>
       <pre id="mitigation-cmd-pre"># 不用改任何设置，默认就不发任何统计数据
 ./fzf --version</pre>
       <div style="display:flex;align-items:center;gap:12px;">
@@ -180,9 +180,9 @@
       </div>
     </section>
 
-    <!-- Zone 5 -->
+    <!-- Severity Evidence and Static Supplement -->
     <section class="panel" aria-label="Severity Evidence and Static Supplement">
-      <h2>Zone 5 · 严重度排序单行证据条</h2>
+      <h2>问题详情与源码证据</h2>
       <div class="runtime-strip"><span>隔离证据套件：<code>fzf_go_test_full</code></span><span>通过：<strong>143</strong></span><span>失败：<strong>0</strong></span><span>跳过：<strong>2</strong></span></div>
       <div><div class="ev-row">  <span class="ev-badge" style="background:#FF7B00">要注意 · MARGINAL</span>  <div class="ev-body"><strong>测真伪（仓库测试与构建真实度）</strong><p>断网真机实跑 143 项测试全部通过；只有 2 项被跳过（1 项旧版弃用测试，1 项仅限 Windows 运行）</p></div></div>
 <div class="ev-row">  <span class="ev-badge" style="background:#16B364">通过 · GOOD</span>  <div class="ev-body"><strong>言行一致（文档承诺 vs 源码行为）</strong><p>官网和 README 怎么写，代码就怎么跑，没有藏私货</p></div></div>
@@ -195,36 +195,36 @@
       
     </section>
 
-    <!-- Zone 6 -->
+    <!-- Fair Note and Public Ledger -->
     <section class="panel" aria-label="Fair Note and Transparency Ledger">
-      <h2>Zone 6 · 公平说明、快照边界与透明分母账本</h2>
-      <p>本次在断网 Linux 沙箱里用源码重新编译并实跑了全部测试（143 项通过、2 项跳过），没有发现偷传数据或偷读本地密钥的行为。唯一小瑕疵是 TestWindowsCommands 这条标记为 Deprecated 的老测试被直接跳过，所以测真伪这一项评为要注意；本轮仅公开 P0 只读归档证据，未展示正式星级。</p>
-      <p class="muted-note">快照边界声明：本页仅反映上述锁定 40 位 Commit SHA 在受控环境下的核查结果，不代表上游后续新提交。无独立原始计数证明的指标一律标为 UNKNOWN。</p>
+      <h2>评测说明与红岩公开数据</h2>
+      <p>本次在断网 Linux 沙箱里用源码重新编译并实跑了全部测试（143 项通过、2 项跳过），没有发现偷传数据或偷读本地密钥的行为。唯一小瑕疵是 TestWindowsCommands 这条标记为 Deprecated 的老测试被直接跳过，所以测真伪这一项评为要注意；当前仅公开实测证据，暂未挂正式星级。</p>
+      <p class="muted-note">说明：本页仅对应上述 40 位代码版本号（Commit SHA），不代表后续新版表现；尚无独立统计的指标统一标为 UNKNOWN。</p>
       <div class="ledger-grid">
-        <div class="ledger-cell"><span class="k">已核查总仓数</span><span class="v">100</span></div>
-        <div class="ledger-cell"><span class="k">4/4 待公证仓</span><span class="v">2</span></div>
-        <div class="ledger-cell"><span class="k">局部/静态未评级</span><span class="v">98</span></div>
-        <div class="ledger-cell"><span class="k">正式公证签发</span><span class="v">0</span></div>
+        <div class="ledger-cell"><span class="k">已评测工具数</span><span class="v">100</span></div>
+        <div class="ledger-cell"><span class="k">4 项真机已测</span><span class="v">2</span></div>
+        <div class="ledger-cell"><span class="k">仅查源码（未挂星）</span><span class="v">98</span></div>
+        <div class="ledger-cell"><span class="k">已挂正式星级</span><span class="v">0</span></div>
         <div class="ledger-cell"><span class="k">外部申请数</span><span class="v">UNKNOWN</span></div>
         <div class="ledger-cell"><span class="k">首次达标率</span><span class="v">UNKNOWN</span></div>
         <div class="ledger-cell"><span class="k">私下整改数</span><span class="v">UNKNOWN</span></div>
       </div>
     </section>
 
-    <!-- Zone 7 -->
+    <!-- Peer Comparison and Version History -->
     <section class="panel" aria-label="Peer Comparison and Version History">
-      <h2>Zone 7 · 同批横向对比带与版本历史</h2>
-      <div class="peer-grid"><a class="peer-card" href="../llm/index.html">  <span class="peer-repo">simonw/llm</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../ripgrep/index.html">  <span class="peer-repo">BurntSushi/ripgrep</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../jq/index.html">  <span class="peer-repo">jqlang/jq</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../uv/index.html">  <span class="peer-repo">astral-sh/uv</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../fd/index.html">  <span class="peer-repo">sharkdp/fd</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../alacritty/index.html">  <span class="peer-repo">alacritty/alacritty</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../atuin/index.html">  <span class="peer-repo">atuinsh/atuin</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../bat/index.html">  <span class="peer-repo">sharkdp/bat</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../biome/index.html">  <span class="peer-repo">biomejs/biome</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../bottom/index.html">  <span class="peer-repo">ClementTsang/bottom</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../btop/index.html">  <span class="peer-repo">aristocratos/btop</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../delta/index.html">  <span class="peer-repo">dandavison/delta</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a></div>
+      <h2>同类工具对比与历史记录</h2>
+      <div class="peer-grid"><a class="peer-card" href="../llm/index.html">  <span class="peer-repo">simonw/llm</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4 项真机已测 · 暂未挂星</span></a><a class="peer-card" href="../ripgrep/index.html">  <span class="peer-repo">BurntSushi/ripgrep</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../jq/index.html">  <span class="peer-repo">jqlang/jq</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../uv/index.html">  <span class="peer-repo">astral-sh/uv</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../fd/index.html">  <span class="peer-repo">sharkdp/fd</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../alacritty/index.html">  <span class="peer-repo">alacritty/alacritty</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../atuin/index.html">  <span class="peer-repo">atuinsh/atuin</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../bat/index.html">  <span class="peer-repo">sharkdp/bat</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../biome/index.html">  <span class="peer-repo">biomejs/biome</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../bottom/index.html">  <span class="peer-repo">ClementTsang/bottom</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../btop/index.html">  <span class="peer-repo">aristocratos/btop</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a><a class="peer-card" href="../delta/index.html">  <span class="peer-repo">dandavison/delta</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">源码已查 · 暂未挂星</span></a></div>
       <p class="muted-note" style="margin-top:10px;">同类优先展示前 12 项（其余 87 项请参阅总目录） · <a href="../../index.html#ratings-showcase">查看全部分类实测目录 →</a></p>
       
     </section>
 
-    <!-- Zone 8 -->
+    <!-- Raw Data, Fingerprints, and Maintainer Channel -->
     <section class="panel" aria-label="FDO Passport and Maintainer Channel">
-      <h2>Zone 8 · FDO 机读护照、密码学指纹与维护者复测通道</h2>
-      <p class="muted-note">机读护照内的候选数值（如 computed_candidate_stars / preview_stars）仅供协议机读对账，未经独立公证签发，绝不作为正式星级展示。</p>
+      <h2>原始数据文件、防伪指纹与作者复测通道</h2>
+      <p class="muted-note">原始数据文件里的候选参考值仅供程序核对，在正式评级签发前不作为公开星级展示。</p>
       <div class="fdo-links">
-        <a class="btn btn-dark" href="./fdo-header.json">查看 FDO 头元数据 (fdo-header.json)</a>
+        <a class="btn btn-dark" href="./fdo-header.json">查看档案头信息 (fdo-header.json)</a>
         <a class="btn btn-dark" href="./record.json">查看原始评级记录 (record.json)</a>
       </div>
       <div class="hash-table">

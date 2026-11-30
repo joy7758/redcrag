@@ -1925,12 +1925,12 @@
       <a href="#ratings-showcase">最新开源安全实测</a>
       <a href="#explore-scenarios">按使用场景查工具</a>
       <a href="#maintainer-cli" data-open-cli="true">10 秒自查命令行 (rc preflight)</a>
-      <a href="#how-stars-work">五种红绿灯与星级口径</a>
+      <a href="#how-stars-work">红绿灯与星级怎么看</a>
       <a href="#about-redcrag">关于红岩实验室</a>
       <a href="#private-demo">企业防伪交活单在线验证</a>
     </nav>
     <div class="drawer-foot">
-      <div><strong>当前站点档案状态：</strong>第 1–2 批累计 P0 归档证据库（15 个独立核查项目：2 项完成 4/4 真机沙箱核查待公证、1 项混合局部核查、12 项锁定源码静态核查未评级；当前仅公开只读证据与红绿灯，未展示正式星级）。</div>
+      <div id="drawer-foot-status"><strong>当前站点进度：</strong>累计 100 个开源与 AI 工具实测记录（2 个已完成 4 项真机沙箱实测、98 个已完成源码排查；当前仅公开实测证据与红绿灯，暂未挂正式星级）。</div>
     </div>
   </aside>
 
@@ -2007,16 +2007,16 @@
     <section class="ratings-section" id="ratings-showcase" aria-label="最新开源安全实测列表">
       <div class="section-header-center">
         <h2 class="section-h2">最新开源安全实测</h2>
-        <p class="section-lead">红岩用同一套沙箱实测五颗星制度量高热度开源软件与 AI 编程工具，帮你装前看清测试是否掺水、有无悄悄外传或删不干净。</p>
+        <p class="section-lead">红岩用统一标准实测热门开源软件和 AI 编程工具，帮你用前看清测试有没有掺水、会不会悄悄往外传数据、卸载干不干净。</p>
         <div class="ratings-status-bar">
-          <span class="ratings-count-pill" id="ratings-count-label">第 1–2 批累计档案 · 正在读取实测项目…</span>
+          <span class="ratings-count-pill" id="ratings-count-label">正在读取 100 个开源与 AI 工具实测档案…</span>
           <span class="active-filter-chip" id="active-filter-chip" hidden>
             <span id="active-filter-text"></span>
             <button type="button" id="btn-clear-chip" aria-label="清除当前筛选">×</button>
           </span>
         </div>
         <div style="margin-top:8px;">
-          <span class="ratings-count-pill" id="ledger-summary-strip" style="font-size:12px;">透明分母账本加载中…</span>
+          <span class="ratings-count-pill" id="ledger-summary-strip" style="font-size:12px;">实测汇总加载中…</span>
         </div>
       </div>
 
@@ -2058,13 +2058,13 @@
               <option value="cli">命令行工具</option>
               <option value="skill">AI 技能扩展</option>
             </select>
-            <select id="matrix-mode" aria-label="按核查轨迹筛选">
+            <select id="matrix-mode" aria-label="按实测深度筛选">
               <option value="all">全部实测深度</option>
-              <option value="sandbox">含真机沙箱运行证</option>
-              <option value="static-only">仅查源码（未评级）</option>
+              <option value="sandbox">已完成真机沙箱实测</option>
+              <option value="static-only">仅查源码（未挂星）</option>
             </select>
             <select id="matrix-sort" aria-label="排序方式">
-              <option value="track-desc">4/4 沙箱完整实测优先</option>
+              <option value="track-desc">真机全测优先</option>
               <option value="name-asc">名称 A-Z</option>
               <option value="stars-snapshot-desc">GitHub 关注度从高到低</option>
             </select>
@@ -2077,10 +2077,10 @@
                   <th>工具与仓库</th>
                   <th>测试防作弊</th>
                   <th>言行一致性</th>
-                  <th>外传门禁</th>
+                  <th>数据外传</th>
                   <th>密钥与安装</th>
-                  <th>核查状态</th>
-                  <th>核查轨迹</th>
+                  <th>当前状态</th>
+                  <th>实测方式</th>
                 </tr>
               </thead>
               <tbody id="ratings-matrix-body"></tbody>
@@ -2094,9 +2094,9 @@
     <!-- 5. Full-Bleed Dark Next Release Banner -->
     <section class="dark-banner banner-next" aria-label="下批实测发布预告">
       <div class="dark-banner-inner">
-        <p class="dark-banner-kicker">下期实测预告：</p>
-        <h2 class="dark-banner-big">2026 年 12 月 · 第 2 批</h2>
-        <p class="dark-banner-sub">被测仓库任意源码变更即触发重新核查 · 当前站点仅公开 P0 只读证据归档，不展示正式星级</p>
+        <p class="dark-banner-kicker">实测规则与状态说明</p>
+        <h2 class="dark-banner-big">首批 100 个工具实测档案已公开 · 正式星级筹备中</h2>
+        <p class="dark-banner-sub">被测仓库任意源码变更即触发重新核查 · 当前站点仅公开实测证据，暂未挂正式星级</p>
         <button class="btn-yellow" type="button" data-modal="freshness">查看复测与撤章规则</button>
       </div>
     </section>
@@ -2175,7 +2175,7 @@
     <section class="dark-banner banner-maker" aria-label="给开源作者与团队负责人的工具入口">
       <div class="dark-banner-inner">
         <h2 class="dark-banner-h2">你是开源作者或研发团队？</h2>
-        <p class="dark-banner-sub">10 秒在本机运行只读自查命令，上线前自己看清哪几项会被扣分</p>
+        <p class="dark-banner-sub">10 秒在电脑上自查一遍，发布前看清哪几项会被扣分</p>
         <button class="btn-yellow" id="btn-toggle-cli" type="button" aria-expanded="false" aria-controls="maintainer-cli">获取自查命令 (rc preflight)</button>
       </div>
     </section>
@@ -2194,7 +2194,7 @@
           <p class="cli-note" id="install-note"></p>
           <pre class="cli-code-pre"><code id="install-code"></code></pre>
           <div class="cli-copy-row">
-            <span style="font-size:12.5px;color:var(--ink-muted);">开源客户端（Apache-2.0）仅在本机只读扫描并拦截违规提交，不上传你的源码。</span>
+            <span style="font-size:12.5px;color:var(--ink-muted);">开源命令行工具（Apache-2.0），只在你本地扫描，绝不上传代码。</span>
             <button class="btn-outline-pill btn-copy-cmd" id="btn-copy-cmd" type="button">一键复制命令</button>
           </div>
         </div>
@@ -2206,25 +2206,25 @@
       <h2 class="section-h2">最新实测动态</h2>
       <div class="news-columns">
         <article class="news-col">
-          <span class="news-kicker">BATCH 01 · ARCHIVE</span>
-          <h3 class="news-title">首批 7 款高热度开源工具 P0 归档上线：fzf 与 llm 完成 4/4 沙箱实测，AI 助手集中卡在外传门禁</h3>
+          <span class="news-kicker">实测进展</span>
+          <h3 class="news-title">首批 7 款热门开源工具实测：fzf 与 llm 完成 4 项真机沙箱实测，多数 AI 助手卡在默认外传数据</h3>
           <span class="news-date">2026 年 11 月 29 日</span>
           <button class="btn-outline-pill" type="button" data-modal="news-batch1">阅读摘要</button>
         </article>
         <article class="news-col">
-          <span class="news-kicker">METHODOLOGY · V1.2</span>
-          <h3 class="news-title">红岩拒绝仅看 README 封满星：缺真机隔离实测证的仓库一律只列静态观察</h3>
+          <span class="news-kicker">评测标准</span>
+          <h3 class="news-title">不看介绍文档给满星：没跑过真机隔离测试的工具一律不给正式星级</h3>
           <span class="news-date">2026 年 11 月 27 日</span>
           <button class="btn-outline-pill" type="button" data-modal="news-static-cap">阅读摘要</button>
         </article>
         <article class="news-col">
-          <span class="news-kicker">PRIVATE NOTARY · RFC 8032</span>
-          <h3 class="news-title">开源命令永久 Apache-2.0 免费；企业交活电子防伪章已开放试点接入</h3>
+          <span class="news-kicker">企业交活单</span>
+          <h3 class="news-title">开源自查工具永久免费，企业防伪交活单现已开放试点</h3>
           <span class="news-date">2026 年 11 月 25 日</span>
           <button class="btn-outline-pill" type="button" data-modal="news-notary">阅读摘要</button>
         </article>
       </div>
-      <button class="btn-yellow" type="button" data-modal="freshness">查看全部发版与撤章规范</button>
+      <button class="btn-yellow" type="button" data-modal="freshness">查看复测与撤章规则</button>
     </section>
 
     <!-- 9. 2x2 Sculptural Faceted Quadrants -->
@@ -2232,13 +2232,13 @@
       <div class="facets-grid">
         <button class="facet-btn is-white" type="button" data-modal="traffic">
           <h3 class="facet-title">五种红绿灯与星级怎么看？</h3>
-          <p class="facet-sub">点击交互切换绿/黄/橙/红/灰五态与“短板决定星级”</p>
+          <p class="facet-sub">点击切换绿、黄、橙、红、灰五种灯色，看懂短板决定星级</p>
           <span class="facet-cue">点击交互查看 →</span>
         </button>
         <button class="facet-btn is-tint" type="button" data-modal="safer">
           <h3 class="facet-title">什么决定开源工具拿满星？</h3>
           <p class="facet-sub">四项全绿且真机沙箱实测通过 · 禁止同一 AI 自审签字</p>
-          <span class="facet-cue">了解四项评分口径 →</span>
+          <span class="facet-cue">了解四项评测标准 →</span>
         </button>
         <button class="facet-btn is-tint" type="button" data-modal="how-tested">
           <h3 class="facet-title">怎么防止 AI 写完代码偷改测试题？</h3>
@@ -2301,7 +2301,7 @@
             <table class="receipt-table">
               <thead>
                 <tr>
-                  <th>交活门禁条目</th>
+                  <th>交活检查项</th>
                   <th>结论状态</th>
                   <th>事实核对明细</th>
                 </tr>
@@ -2325,7 +2325,7 @@
                 <span class="crypto-val" id="crypto-live-hash"></span>
               </div>
               <div class="crypto-row">
-                <span class="crypto-label">纯 JS BigInt RFC 8032 Ed25519 当场验签结论</span>
+                <span class="crypto-label">浏览器离线密码学验签结论（Ed25519）</span>
                 <span class="crypto-val" id="crypto-sig-result"></span>
               </div>
             </div>
@@ -2411,7 +2411,7 @@
           </svg>
           <div>
             <span class="partner-name">rc preflight</span>
-            <span class="partner-tag">Apache-2.0 本地只读自查小工具</span>
+            <span class="partner-tag">Apache-2.0 免费开源本地自查工具</span>
           </div>
         </a>
         <a class="partner-tile" href="#private-demo">
@@ -2436,13 +2436,13 @@
         <p class="footer-address">
           RedCrag Labs · 独立开源工具实测与 AI 交付验货实验室<br>
           站点域名：redcrag.cn（公开域名上架需先完成 ICP 备案核验）<br>
-          公开档案库：15 个开源与 AI 仓库核查记录（第 1–2 批）
+          <span id="footer-archive-count">公开档案库：100 个开源与 AI 仓库核查记录（第 1–3 批）</span>
         </p>
       </div>
       <ul class="footer-links-list">
         <li><a href="#ratings-showcase">最新开源安全实测</a></li>
         <li><a href="#explore-scenarios">按日常场景筛选</a></li>
-        <li><button type="button" data-modal="traffic">五种红绿灯定级口径</button></li>
+        <li><button type="button" data-modal="traffic">五种红绿灯怎么看</button></li>
         <li><button type="button" data-modal="charter">独立宪章与商业边界</button></li>
       </ul>
       <ul class="footer-links-list">
@@ -2626,7 +2626,7 @@
         gray: {
           title: '灰灯 NOT_TESTED（暂缺真机沙箱运行证）',
           desc: '仅完成源码与配置文本文档静态排查，尚未取得真机隔离沙箱运行观测记录时，正式轨道如实标为 NOT_TESTED，绝不伪装实跑过关。',
-          cap: '仅查源码仓库不发放正式签章评级，正式四维卡片保留灰灯状态，另区单列静态源码补充实证。'
+          cap: '仅查源码的项目暂不给正式星级，四项红绿灯保持灰灯，源码排查线索会单独列在下方。'
         }
       };
 
@@ -2664,7 +2664,7 @@
             + '<ul style="margin:0 0 14px;padding-left:20px;line-height:1.8;color:var(--ink-1);">'
             + '<li><strong>① 测试防作弊 (ship_truth)</strong>：是否锁定基线校验，防止提交阶段删改用例或大面积 skip 逃检。</li>'
             + '<li><strong>② 言行一致性 (claim_vs_code)</strong>：README 与隐私政策声称的内容，是否与底层实际源码调用一致。</li>'
-            + '<li><strong>③ 悄悄外传门禁 (outbound_default)</strong>：是否具备外发请求隐私开关或人工确认闸门，默认不悄悄往外发信。</li>'
+            + '<li><strong>③ 隐私与数据外传</strong>：是否具备外发请求隐私开关或人工确认闸门，默认不悄悄往外发信。</li>'
             + '<li><strong>④ 密钥与安装干净度 (secrets_and_install)</strong>：安装脚本是否安全可控、不乱读取本机凭证且卸载干净。</li></ul>'
             + '<p style="margin:0;color:var(--ink-muted);font-size:13.5px;">核心约束：所有自动复核严格执行跨模型隔离原则（can_self_approve = false），严禁同一 AI 模型家族既写代码又给自己签通过章。</p>'
         },
@@ -2673,7 +2673,7 @@
           html: '<p style="margin:0 0 12px;color:var(--ink-2);">在研发或 AI 自动交付过程中，常见作弊方式是直接放宽断言、注入跳过标记或用逃检参数强制提交。红岩通过三层本地+托管锁堵死路径：</p>'
             + '<ol style="margin:0 0 14px;padding-left:20px;line-height:1.8;color:var(--ink-1);">'
             + '<li><strong>需求与基线测试 SHA-256 指纹锁</strong>：提交前后核对基线指纹，未授权修改核心测试即触发拦截。</li>'
-            + '<li><strong>禁用旁路提交参数</strong>：针对绕过本地门禁的强制提交动作直接登记违规标记。</li>'
+            + '<li><strong>防绕过检查</strong>：若有人强行跳过本地检查提交代码，会直接记下违规标记。</li>'
             + '<li><strong>真实测试退出码回执</strong>：完整保留沙箱跑测退出码与原始命令输出摘要，绝不伪造 0 状态。</li></ol>'
         },
         'notary-why': {
@@ -2683,11 +2683,32 @@
             + '<button class="btn-yellow" type="button" id="btn-modal-go-demo">直接前往现场篡改演示台</button>'
         },
         freshness: {
-          title: '版本快照、P0 归档边界与撤章机制',
-          html: '<ul style="margin:0;padding-left:20px;line-height:1.85;color:var(--ink-1);">'
-            + '<li><strong>绑定特定源码版本指纹</strong>：每份档案都明确锚定所测的 git commit SHA，新版发版不自动继承旧结论。</li>'
-            + '<li><strong>P0 归档口径与 L3 门禁</strong>：本档案库累计 15 个项目处于 P0 只读归档阶段，均不显示未公证星级；未获独立公证签发前，仅公开原始证据快照与四维红绿灯。</li>'
-            + '<li><strong>作者复议与撤章说明</strong>：若被测软件新版已彻底修复问题，作者可先本机跑一次 <code>rc preflight</code> 后提交新版号申请复测替换。</li></ul>'
+          title: '版本快照、未挂星边界与撤章机制',
+          renderDom: function (container) {
+            var totalCount = (typeof LEDGER !== 'undefined' && LEDGER && LEDGER.audited_repos_total != null)
+              ? LEDGER.audited_repos_total
+              : ((typeof ALL_RECORDS !== 'undefined' && ALL_RECORDS.length) ? ALL_RECORDS.length : 100);
+            var ul = createEl('ul');
+            ul.style.margin = '0';
+            ul.style.paddingLeft = '20px';
+            ul.style.lineHeight = '1.85';
+            ul.style.color = 'var(--ink-1)';
+            var li1 = createEl('li');
+            li1.appendChild(createEl('strong', '', '绑定特定源码版本指纹'));
+            li1.appendChild(document.createTextNode('：每份档案都明确锚定所测的 git commit SHA，新版发版不自动继承旧结论。'));
+            var li2 = createEl('li');
+            li2.appendChild(createEl('strong', '', '当前归档口径'));
+            li2.appendChild(document.createTextNode('：本档案库累计 ' + totalCount + ' 个项目目前仅公开只读实测证据与四维红绿灯，在独立防伪公证签章与持续监控正式启用前暂不挂正式星级。'));
+            var li3 = createEl('li');
+            li3.appendChild(createEl('strong', '', '作者复议与撤章说明'));
+            li3.appendChild(document.createTextNode('：若被测软件新版已彻底修复问题，作者可先本机跑一次 '));
+            li3.appendChild(createEl('code', '', 'rc preflight'));
+            li3.appendChild(document.createTextNode(' 后提交新版号申请复测替换。'));
+            ul.appendChild(li1);
+            ul.appendChild(li2);
+            ul.appendChild(li3);
+            container.appendChild(ul);
+          }
         },
         charter: {
           title: '红岩实验室独立宪章与商业边界',
@@ -2706,9 +2727,46 @@
         },
         'news-batch1': {
           title: '第 1 批实测存档详情（试运行公开记录）',
-          html: '<p style="margin:0 0 12px;color:var(--ink-1);">首批已收录并核对 7 个开发者高频工具：<code>fzf</code>、<code>llm</code>、<code>oil-ui</code>、<code>cline</code>、<code>browser-use</code>、<code>gemini-cli</code> 与 <code>continue</code>。</p>'
-            + '<p style="margin:0 0 12px;color:var(--ink-2);">实测规律显示：纯本地轻量 CLI 工具因外连行为可控更容易拿下靠前评定；多数 AI 自动编码与浏览器操纵扩展卡在「缺乏隐私关闭门禁」及「仅凭静态阅读无法代表真机隔离沙箱结论」两道硬门禁上。</p>'
-            + '<p style="margin:0;color:var(--ink-1);"><strong>2026 年 11 月 30 日第 2 批扩库增补</strong>：新增 8 个锁定提交只读源码核查项目（<code>ripgrep</code>、<code>jq</code>、<code>uv</code>、<code>fd</code>、<code>codex</code>、<code>opencode</code>、<code>chrome-devtools-mcp</code>、<code>aider</code>），公开档案累计扩至 15 个（全部运行期未跑项均显式标为未测，继续保持零正式星级）。</p>'
+          renderDom: function (container) {
+            var p1 = createEl('p');
+            p1.style.margin = '0 0 12px';
+            p1.style.color = 'var(--ink-1)';
+            p1.appendChild(document.createTextNode('首批已收录并核对 7 个开发者高频工具：'));
+            var tools1 = ['fzf', 'llm', 'oil-ui', 'cline', 'browser-use', 'gemini-cli'];
+            tools1.forEach(function (t, idx) {
+              if (idx > 0) p1.appendChild(document.createTextNode('、'));
+              p1.appendChild(createEl('code', '', t));
+            });
+            p1.appendChild(document.createTextNode(' 与 '));
+            p1.appendChild(createEl('code', '', 'continue'));
+            p1.appendChild(document.createTextNode('。'));
+            container.appendChild(p1);
+
+            var p2 = createEl('p', '', '实测规律显示：纯本地轻量 CLI 工具因外连行为可控更容易拿下靠前评定；多数 AI 自动编码与浏览器操纵扩展卡在「缺乏隐私关闭门禁」及「仅凭静态阅读无法代表真机隔离沙箱结论」两道硬门禁上。');
+            p2.style.margin = '0 0 12px';
+            p2.style.color = 'var(--ink-2)';
+            container.appendChild(p2);
+
+            var p3 = createEl('p');
+            p3.style.margin = '0';
+            p3.style.color = 'var(--ink-1)';
+            p3.appendChild(createEl('strong', '', '2026 年 11 月 30 日第 2 批扩库增补'));
+            p3.appendChild(document.createTextNode('：新增 8 个锁定提交只读源码核查项目（'));
+            var tools2 = ['ripgrep', 'jq', 'uv', 'fd', 'codex', 'opencode', 'chrome-devtools-mcp', 'aider'];
+            tools2.forEach(function (t, idx) {
+              if (idx > 0) p3.appendChild(document.createTextNode('、'));
+              p3.appendChild(createEl('code', '', t));
+            });
+            p3.appendChild(document.createTextNode('），公开档案累计扩至 15 个（全部运行期未跑项均显式标为未测，继续保持零正式星级）。'));
+            container.appendChild(p3);
+
+            var p4 = createEl('p');
+            p4.style.margin = '12px 0 0';
+            p4.style.color = 'var(--ink-1)';
+            p4.appendChild(createEl('strong', '', '2026 年 12 月 1 日第 3 批扩库至 100 仓'));
+            p4.appendChild(document.createTextNode('：新增 85 个锁定提交确定性静态扫描项目，公开档案累计扩至 100 个（全部结论均可追溯到具体源码提交号与行号，暂未挂正式星级）。'));
+            container.appendChild(p4);
+          }
         },
         'news-static-cap': {
           title: '为什么缺乏真机跑测凭证的项目拒绝拿高星？',
@@ -2727,7 +2785,12 @@
         if (!item) return;
         lastFocusBeforeOverlay = document.activeElement;
         modalTitle.textContent = item.title;
-        modalBody.innerHTML = item.build ? item.build() : item.html;
+        if (typeof item.renderDom === 'function') {
+          modalBody.textContent = '';
+          item.renderDom(modalBody);
+        } else {
+          modalBody.innerHTML = item.build ? item.build() : item.html;
+        }
         modalBackdrop.hidden = false;
 
         var tabsEl = document.getElementById('traffic-tabs');
@@ -2804,7 +2867,10 @@
           .replace(/预估定级/g, '分项实测')
           .replace(/\d+(?:[–-]\d+)?\s*颗?星(?:预估|预警)?/g, '未评级归档')
           .replace(/\b\d+\s*\/\s*5(?:\s*REF)?\b/gi, 'UNRATED')
-          .replace(/正式(?:公证)?签章将与第\s*\d+\s*批[^。\n;]*/g, '当前仅公开 P0 归档证据');
+          .replace(/正式(?:公证)?签章将与第\s*\d+\s*批[^。\n;]*/g, '当前仅公开实测证据，暂未挂正式星级')
+          .replace(/(?:当前|本轮)?仅公开\s*P0\s*只读归档证据(?:[，,]?\s*(?:未|暂未)展示正式星级)?/g, '当前仅公开实测证据，暂未挂正式星级')
+          .replace(/\bP0\s*只读归档(?:证据)?/g, '实测归档')
+          .replace(/未展示正式星级/g, '暂未挂正式星级');
       }
 
       function createEl(tag, className, text) {
@@ -2840,15 +2906,34 @@
       var showcaseSectionEl = document.getElementById('ratings-showcase');
       if (showcaseSectionEl) showcaseSectionEl.setAttribute('data-catalog-state', CATALOG_STATE);
 
+      var totalLedger = LEDGER.audited_repos_total != null ? LEDGER.audited_repos_total : (payloadData.record_count != null ? payloadData.record_count : 0);
+      var pendingCnt = LEDGER.complete_4_of_4_pending_notary != null ? LEDGER.complete_4_of_4_pending_notary : 0;
+      var scopedCnt = LEDGER.scoped_unrated_count != null ? LEDGER.scoped_unrated_count : 0;
+      var ratedCnt = LEDGER.official_rated_count != null ? LEDGER.official_rated_count : 0;
       var ledgerStripEl = document.getElementById('ledger-summary-strip');
       if (ledgerStripEl) {
-        var totalLedger = LEDGER.audited_repos_total != null ? LEDGER.audited_repos_total : (payloadData.record_count != null ? payloadData.record_count : 0);
         ledgerStripEl.textContent =
-          '透明分母账本：已核查 ' + totalLedger
-          + ' 仓 · 4/4 待公证 ' + (LEDGER.complete_4_of_4_pending_notary != null ? LEDGER.complete_4_of_4_pending_notary : 0)
-          + ' · 局部/源码未评级 ' + (LEDGER.scoped_unrated_count != null ? LEDGER.scoped_unrated_count : 0)
-          + ' · 正式签发 ' + (LEDGER.official_rated_count != null ? LEDGER.official_rated_count : 0)
-          + ' · 外部申请数 UNKNOWN · 首次达标率 UNKNOWN · 私下整改数 UNKNOWN';
+          '实测汇总：共查 ' + totalLedger
+          + ' 个工具 · 4 项真机已测 ' + pendingCnt
+          + ' 个 · 源码排查 ' + scopedCnt
+          + ' 个 · 已挂正式星级 ' + ratedCnt
+          + ' 个（外部申请与整改数据暂未开放统计）';
+      }
+      var drawerFootStatusEl = document.getElementById('drawer-foot-status');
+      if (drawerFootStatusEl) {
+        drawerFootStatusEl.textContent = '';
+        drawerFootStatusEl.appendChild(createEl('strong', '', '当前站点进度：'));
+        drawerFootStatusEl.appendChild(document.createTextNode(
+          '累计 ' + totalLedger + ' 个开源与 AI 工具实测记录（'
+          + pendingCnt + ' 个已完成 4 项真机沙箱实测、'
+          + scopedCnt + ' 个已完成源码排查；'
+          + (ratedCnt > 0 ? ('已挂正式星级 ' + ratedCnt + ' 个') : '当前仅公开实测证据与红绿灯，暂未挂正式星级')
+          + '）。'
+        ));
+      }
+      var footerArchiveCountEl = document.getElementById('footer-archive-count');
+      if (footerArchiveCountEl) {
+        footerArchiveCountEl.textContent = '公开档案库：' + totalLedger + ' 个开源与 AI 仓库核查记录';
       }
 
       function computeSha256HexStrict(arrayBuffer) {
@@ -2879,7 +2964,7 @@
       var DIM_FULL = [
         { key: 'ship_truth', title: '① 测试防作弊 (ship_truth)' },
         { key: 'claim_vs_code', title: '② 言行一致性 (claim_vs_code)' },
-        { key: 'outbound_default', title: '③ 外传与隐私门禁 (outbound_default)' },
+        { key: 'outbound_default', title: '③ 隐私与数据外传' },
         { key: 'secrets_and_install', title: '④ 密钥与安装干净度 (secrets_and_install)' }
       ];
       var STATE_META = {
@@ -2942,8 +3027,8 @@
             isStale: false,
             showStars: false,
             officialStars: null,
-            labelZh: isPend ? '4/4 沙箱实测完成 · 待独立公证签发' : 'Scoped Check（未评级）',
-            shortStatus: isPend ? '4/4 待公证' : 'Scoped Check（未评级）',
+            labelZh: isPend ? '4 项真机已测 · 暂未挂星' : '源码已查 · 暂未挂星',
+            shortStatus: isPend ? '4 项已测 · 未挂星' : '源码已查 · 未挂星',
             reason: '',
             noticeRef: '',
             revokedAt: '',
@@ -2969,7 +3054,7 @@
         var oStars = typeof rec.official_stars === 'number' ? rec.official_stars : 0;
         return {
           isHistory: false, isRevoked: false, isStale: false, showStars: oStars >= 1 && oStars <= 5, officialStars: oStars,
-          labelZh: 'P1 现行公证签发 · ' + oStars + '/5', shortStatus: oStars + '/5 已公证',
+          labelZh: '已公证正式评级 · ' + oStars + '/5', shortStatus: oStars + '/5 已公证',
           reason: '', noticeRef: '', revokedAt: '', archivedAt: '', supersededBy: ''
         };
       }
@@ -3008,10 +3093,10 @@
 
       function trackBadgeInfo(rec) {
         var t = rec.assessment_track;
-        if (t === 'dynamic_full') return { label: '4/4 沙箱实测 · 待公证', cls: '' };
-        if (t === 'hybrid_dynamic_static') return { label: '混合核查 · 未评级', cls: '' };
-        if (hasFormalRedFinding(rec)) return { label: '静态线索高风险 · 未评级', cls: 'is-red' };
-        return { label: '仅查源码 · 未评级', cls: 'is-static' };
+        if (t === 'dynamic_full') return { label: '4 项真机实测', cls: '' };
+        if (t === 'hybrid_dynamic_static') return { label: '局部实测 · 未挂星', cls: '' };
+        if (hasFormalRedFinding(rec)) return { label: '源码检出高风险 · 未挂星', cls: 'is-red' };
+        return { label: '仅查源码 · 未挂星', cls: 'is-static' };
       }
 
       function formatSkipSignalInfo(skipCount) {
@@ -3019,8 +3104,8 @@
           return {
             state: 'UNKNOWN',
             cls: 'is-unknown',
-            cardText: '跳测扫描：UNKNOWN（未覆盖或部分可读）',
-            drawerText: '测试跳过静态覆盖：UNKNOWN（目标技术栈未覆盖或存在受限文件，不记为 0 跳过）'
+            cardText: '跳测扫描：暂未覆盖（不计作 0）',
+            drawerText: '测试跳过扫描：当前语言或结构暂未完全覆盖，不记作 0 处跳过'
           };
         }
         if (skipCount === 0) {
@@ -3463,14 +3548,14 @@
         }
         if (staticItems.length) {
           var staticBox = createEl('div', 'pd-box');
-          staticBox.appendChild(createEl('h4', '', '静态源码补充实证（与正式沙箱四维分离）'));
+          staticBox.appendChild(createEl('h4', '', '源码排查补充发现（不替代真机沙箱）'));
           var stUl = createEl('ul');
           stUl.style.margin = '0';
           stUl.style.paddingLeft = '18px';
           stUl.style.fontSize = '12.5px';
           staticItems.forEach(function (si) {
             var sm = STATE_META[si.state] || STATE_META.NOT_TESTED;
-            stUl.appendChild(createEl('li', '', si.title + '：' + sm.label + '（来源：静态源码走读，不替代动态实测）'));
+            stUl.appendChild(createEl('li', '', si.title + '：' + sm.label + '（来源：源码排查补充，不替代真机实测）'));
           });
           staticBox.appendChild(stUl);
           projectDrawerEl.appendChild(staticBox);
@@ -3506,7 +3591,7 @@
 
         // Mitigation command box
         var cmdBox = createEl('div', 'pd-box');
-        cmdBox.appendChild(createEl('h4', '', '装前自保与本机加固命令'));
+        cmdBox.appendChild(createEl('h4', '', '用前自保与本机加固命令'));
         var cmdPre = createEl('pre', 'sheet-code-snippet', rec.mitigation_cmds || ('rc preflight --repo ' + String(rec.repo || '') + ' --profile cli'));
         cmdBox.appendChild(cmdPre);
         projectDrawerEl.appendChild(cmdBox);
@@ -3652,7 +3737,7 @@
         if (state.showcasePage < 1) state.showcasePage = 1;
         var pageItems = filtered.slice((state.showcasePage - 1) * PAGE_SIZE, state.showcasePage * PAGE_SIZE);
 
-        countLabel.textContent = '公开档案库 · 匹配 ' + filtered.length + ' / ' + ALL_RECORDS.length + ' 个项目（第 ' + state.showcasePage + '/' + totalPages + ' 页 · P0 只读证据归档，不显示未公证星级）';
+        countLabel.textContent = '公开档案库 · 匹配 ' + filtered.length + ' / ' + ALL_RECORDS.length + ' 个项目（第 ' + state.showcasePage + '/' + totalPages + ' 页 · 当前仅公开实测证据，暂未挂正式星级）';
 
         if (state.filter !== 'all' || state.query) {
           var parts = [];
