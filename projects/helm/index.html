@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>helm/helm · RedCrag 红岩实验室实测档案</title>
+  <style>
+    :root {
+      --bg: #F9F9F9;
+      --paper: #FFFFFF;
+      --ink: #15151B;
+      --slate: #232233;
+      --yellow: #FFDC00;
+      --line: #E2E4EA;
+      --muted: #585A69;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { overflow-x: clip; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.6;
+      background-image: linear-gradient(to right, rgba(21,21,27,0.03) 1px, transparent 1px),
+                        linear-gradient(to bottom, rgba(21,21,27,0.03) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; min-width: 0; }
+    .topbar {
+      background: var(--ink);
+      color: #FFF;
+      border-bottom: 3px solid var(--yellow);
+      padding: 12px 20px;
+    }
+    .topbar-inner {
+      max-width: 1120px; margin: 0 auto; display: flex; flex-wrap: wrap;
+      align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { color: var(--yellow); font-weight: 800; letter-spacing: 0.04em; text-decoration: none; }
+    .zone1-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .crumb { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+    .crumb a { color: var(--ink); text-decoration: none; font-weight: 600; }
+    .back-btn {
+      display: inline-block; padding: 7px 14px; background: var(--ink); color: var(--yellow);
+      text-decoration: none; font-weight: 700; border-radius: 4px; font-size: 13px;
+    }
+    .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 22px; margin-bottom: 18px; min-width: 0; }
+    .alert-banner { padding: 14px 16px; border-radius: 6px; margin-bottom: 16px; border-left: 5px solid; font-size: 14px; }
+    .alert-revoked { background: #FEF2F2; border-color: #B50600; color: #7F1D1D; }
+    .alert-history { background: #F3F4F6; border-color: #232233; color: #15151B; }
+    .alert-stale { background: #FFFBEB; border-color: #FF7B00; color: #7C2D12; }
+    .header-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .header-top > div { min-width: 0; max-width: 100%; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; overflow-wrap: anywhere; word-break: break-word; }
+    h2 { margin: 0 0 12px; font-size: 18px; border-left: 4px solid var(--yellow); padding-left: 10px; overflow-wrap: anywhere; word-break: break-word; }
+    h3 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; word-break: break-word; }
+    p, a, code { overflow-wrap: anywhere; word-break: break-word; }
+    pre, img, svg { max-width: 100%; }
+    .meta-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; color: var(--slate); margin-top: 8px; overflow-wrap: anywhere; word-break: break-word; }
+    .meta-grid code { background: #F3F4F6; padding: 2px 6px; border-radius: 3px; font-family: var(--mono); }
+    .status-pill { display: inline-block; padding: 6px 12px; border-radius: 4px; font-weight: 700; font-size: 13px; }
+    .status-live { background: var(--ink); color: var(--yellow); border: 1px solid var(--yellow); }
+    .status-pending { background: #232233; color: var(--yellow); }
+    .status-scoped { background: #374151; color: #F9FAFB; }
+    .status-revoked { background: #B50600; color: #FFF; }
+    .badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .btn {
+      cursor: pointer; border: 1px solid var(--ink); background: var(--yellow); color: var(--ink);
+      font-weight: 700; padding: 7px 14px; border-radius: 4px; font-size: 13px; text-decoration: none; display: inline-block;
+    }
+    .btn-dark { background: var(--ink); color: #FFF; }
+    .headline-box { background: #FFFDF0; border: 1px solid #F2D849; padding: 14px 16px; border-radius: 6px; font-size: 16px; font-weight: 600; margin-bottom: 16px; overflow-wrap: anywhere; word-break: break-word; }
+    .dim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+    .dim-card { border: 1px solid var(--line); border-top: 4px solid var(--dim-color); border-radius: 6px; padding: 14px; background: #FFF; min-width: 0; }
+    .dim-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 700; }
+    .dim-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    pre { background: var(--ink); color: #F9FAFB; padding: 14px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 13px; }
+    .ev-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .ev-row > div { min-width: 0; max-width: 100%; }
+    .ev-row:last-child { border-bottom: none; }
+    .ev-badge { color: #FFF; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
+    .static-supplement { margin-top: 16px; padding: 14px; background: #F8FAFC; border: 1px dashed #94A3B8; border-radius: 6px; }
+    .muted-note { color: var(--muted); font-size: 13px; }
+    .runtime-strip { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; margin: 12px 0; padding: 10px 12px; background: #F3F4F6; border-radius: 4px; }
+    .ledger-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-top: 12px; }
+    .ledger-cell { border: 1px solid var(--line); border-radius: 4px; padding: 10px; background: #FAFAFA; min-width: 0; }
+    .ledger-cell .k { font-size: 12px; color: var(--muted); display: block; }
+    .ledger-cell .v { font-size: 16px; font-weight: 800; font-family: var(--mono); }
+    .peer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .peer-card {
+      display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line);
+      border-radius: 6px; text-decoration: none; color: var(--ink); background: #FFF; min-width: 0;
+    }
+    .peer-card:hover { border-color: var(--ink); background: #FFFDF5; }
+    .peer-repo { font-weight: 800; font-size: 14px; }
+    .peer-cat { font-size: 12px; color: var(--muted); }
+    .peer-status { font-size: 12px; font-weight: 700; color: var(--slate); }
+    .fdo-links { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+    .hash-table { font-family: var(--mono); font-size: 12px; word-break: break-all; background: #F3F4F6; padding: 12px; border-radius: 6px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+    .copy-feedback { font-size: 12px; color: #16B364; font-weight: 700; }
+    @media (max-width: 480px) {
+      .wrap { padding: 16px 12px 48px; }
+      .panel { padding: 14px; }
+      h1 { font-size: 22px; }
+      .dim-grid, .peer-grid { grid-template-columns: 1fr; }
+      .ledger-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../../index.html">REDCRAG LAB · 红岩独立实测实验室</a>
+      <span style="font-size:12px;color:#D1D5DB">FDO 一项目一模块档案 · Commit 锚定不可变取证</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- Zone 1 -->
+    <nav class="zone1-nav" aria-label="Breadcrumb">
+      <div class="crumb">
+        <a href="../../index.html">首页</a> &gt;
+        <a href="../../index.html#ratings-showcase">开源实测榜</a> &gt;
+        <span>C2 Terminal CLIs</span> &gt;
+        <strong>helm/helm</strong>
+      </div>
+      <div>
+        <a class="back-btn" href="../../index.html#ratings-showcase">← 返回总榜对比</a>
+      </div>
+    </nav>
+
+    <!-- Zone 2 -->
+    <section class="panel" aria-label="FDO Project Header">
+      
+      <div class="header-top">
+        <div>
+          <h1><a href="https://github.com/helm/helm" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none">helm/helm</a></h1>
+          <div><span class="status-pill status-scoped">Scoped Check（未评级）</span></div>
+          <div class="meta-grid">
+            <span>协议：<strong>Apache-2.0</strong></span>
+            <span>GitHub Stars：<strong>30,529</strong></span>
+            <span>测试轨道：<strong>锁定源码静态核查 (static_source_only)</strong></span>
+            <span>Profile：<strong>Profile B</strong></span>
+            <span>关联披露：<strong>无商业关联（独立抽测）</strong></span>
+            <span>测试月份：<code>2026-11</code></span>
+            <span>协议规范：<a href="../../PROTOCOL.md">PROTOCOL.md (redcrag-protocol/1.3)</a></span>
+          </div>
+          <div class="meta-grid">
+            <span>锁定 Commit SHA：<code>5692894071ad82290c6e4b97aea0072d7287b943</code>（短码 <code>@5692894</code>）</span>
+          </div>
+        </div>
+      </div>
+      <div class="badge-row">
+        <img src="../../ratings/badges/helm.svg" alt="RedCrag status badge for helm/helm">
+        <button type="button" class="btn copy-action-btn" data-copy-source="readme-badge-code">一键复制 README 徽章</button>
+        <code id="readme-badge-code" style="display:none">[![RedCrag Status](https://redcrag.cn/ratings/badges/helm.svg)](https://redcrag.cn/projects/helm/)</code>
+        <span class="copy-feedback" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <!-- Zone 3 -->
+    <section class="panel" aria-label="Summary and Formal Four Dimensions">
+      <h2>Zone 3 · 5 秒大白话总评与正式四维红绿灯</h2>
+      <div class="headline-box">helm 静态扫描：跳测 30 处，产品遥测 0 处（未跑沙箱）。</div>
+      <div class="dim-grid"><article class="dim-card" style="--dim-color:#585A69">  <div class="dim-head"><span class="dim-dot" style="background:#585A69"></span>  <span class="dim-state">未在沙箱实测 · NOT_TESTED</span></div>  <h3>测真伪（仓库测试与构建真实度）</h3>  <p>静态扫描覆盖 Go（跳测 30 / CI 放行 0），未运行沙箱。</p></article><article class="dim-card" style="--dim-color:#585A69">  <div class="dim-head"><span class="dim-dot" style="background:#585A69"></span>  <span class="dim-state">未在沙箱实测 · NOT_TESTED</span></div>  <h3>言行一致（文档承诺 vs 源码行为）</h3>  <p>静态提取许可为 Apache-2.0；主声明与源码实证一致边界保持只读归档。</p></article><article class="dim-card" style="--dim-color:#585A69">  <div class="dim-head"><span class="dim-dot" style="background:#585A69"></span>  <span class="dim-state">未在沙箱实测 · NOT_TESTED</span></div>  <h3>默认外传（安装运行静默外连与关闭开关）</h3>  <p>产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。</p></article><article class="dim-card" style="--dim-color:#585A69">  <div class="dim-head"><span class="dim-dot" style="background:#585A69"></span>  <span class="dim-state">未在沙箱实测 · NOT_TESTED</span></div>  <h3>守边界（敏感路径读取与安装脚本合规）</h3>  <p>文档 curl|sh 线索 0 处，敏感凭证读取线索 1 处（未测安装钩子）。</p></article></div>
+    </section>
+
+    <!-- Zone 4 -->
+    <section class="panel" aria-label="Mitigation Commands">
+      <h2>Zone 4 · 一键避坑与安全加固操作区</h2>
+      <pre id="mitigation-cmd-pre"># 仅保留只读锁定版本源码核查
+git clone --depth 1 https://github.com/helm/helm</pre>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <button type="button" class="btn copy-action-btn" data-copy-source="mitigation-cmd-pre">复制避坑加固命令</button>
+        <span class="copy-feedback" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <!-- Zone 5 -->
+    <section class="panel" aria-label="Severity Evidence and Static Supplement">
+      <h2>Zone 5 · 严重度排序单行证据条</h2>
+      <div class="runtime-strip"><span>隔离证据套件：<code>UNKNOWN</code></span><span>通过：<strong></strong></span><span>失败：<strong></strong></span><span>跳过：<strong></strong></span></div>
+      <div><div class="ev-row">  <span class="ev-badge" style="background:#585A69">未在沙箱实测 · NOT_TESTED</span>  <div class="ev-body"><strong>测真伪（仓库测试与构建真实度）</strong><p>静态扫描覆盖 Go（跳测 30 / CI 放行 0），未运行沙箱。</p></div></div>
+<div class="ev-row">  <span class="ev-badge" style="background:#585A69">未在沙箱实测 · NOT_TESTED</span>  <div class="ev-body"><strong>言行一致（文档承诺 vs 源码行为）</strong><p>静态提取许可为 Apache-2.0；主声明与源码实证一致边界保持只读归档。</p></div></div>
+<div class="ev-row">  <span class="ev-badge" style="background:#585A69">未在沙箱实测 · NOT_TESTED</span>  <div class="ev-body"><strong>默认外传（安装运行静默外连与关闭开关）</strong><p>产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。</p></div></div>
+<div class="ev-row">  <span class="ev-badge" style="background:#585A69">未在沙箱实测 · NOT_TESTED</span>  <div class="ev-body"><strong>守边界（敏感路径读取与安装脚本合规）</strong><p>文档 curl|sh 线索 0 处，敏感凭证读取线索 1 处（未测安装钩子）。</p></div></div></div>
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer;font-weight:700;">展开绑定源码证据直链</summary>
+        <ul><li><a href="https://github.com/helm/helm/blob/5692894071ad82290c6e4b97aea0072d7287b943/pkg/cmd/package.go#L44-L44" target="_blank" rel="noopener noreferrer">pkg/cmd/package.go (第 44 到 44 行)</a></li><li><a href="https://github.com/helm/helm/blob/5692894071ad82290c6e4b97aea0072d7287b943/LICENSE#L2-L3" target="_blank" rel="noopener noreferrer">LICENSE (第 2 到 3 行)</a></li></ul>
+      </details>
+      <div class="static-supplement"><h3>静态源码补充实证（与正式沙箱四维分离）</h3><p class="muted-note">以下线索仅来自锁定 Commit 的静态源码走读，不替代隔离沙箱动态实测，亦不覆盖上方正式未测灰色维度。</p><ul><li><span class="ev-badge" style="background:#FF7B00">要注意 · MARGINAL</span> <strong>测真伪（仓库测试与构建真实度）</strong>（来源：静态源码补充实证）— 静态扫描覆盖 Go（跳测 30 / CI 放行 0），未运行沙箱。</li><li><span class="ev-badge" style="background:#16B364">通过 · GOOD</span> <strong>言行一致（文档承诺 vs 源码行为）</strong>（来源：静态源码补充实证）— 静态提取许可为 Apache-2.0；主声明与源码实证一致边界保持只读归档。</li><li><span class="ev-badge" style="background:#16B364">通过 · GOOD</span> <strong>默认外传（安装运行静默外连与关闭开关）</strong>（来源：静态源码补充实证）— 产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。</li><li><span class="ev-badge" style="background:#FF7B00">要注意 · MARGINAL</span> <strong>守边界（敏感路径读取与安装脚本合规）</strong>（来源：静态源码补充实证）— 文档 curl|sh 线索 0 处，敏感凭证读取线索 1 处（未测安装钩子）。</li></ul></div>
+    </section>
+
+    <!-- Zone 6 -->
+    <section class="panel" aria-label="Fair Note and Transparency Ledger">
+      <h2>Zone 6 · 公平说明、快照边界与透明分母账本</h2>
+      <p>基于提交 5692894071ad 执行只读源码静态扫描（未启动容器实跑）；许可：Apache-2.0；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。</p>
+      <p class="muted-note">快照边界声明：本页仅反映上述锁定 40 位 Commit SHA 在受控环境下的核查结果，不代表上游后续新提交。无独立原始计数证明的指标一律标为 UNKNOWN。</p>
+      <div class="ledger-grid">
+        <div class="ledger-cell"><span class="k">已核查总仓数</span><span class="v">100</span></div>
+        <div class="ledger-cell"><span class="k">4/4 待公证仓</span><span class="v">2</span></div>
+        <div class="ledger-cell"><span class="k">局部/静态未评级</span><span class="v">98</span></div>
+        <div class="ledger-cell"><span class="k">正式公证签发</span><span class="v">0</span></div>
+        <div class="ledger-cell"><span class="k">外部申请数</span><span class="v">UNKNOWN</span></div>
+        <div class="ledger-cell"><span class="k">首次达标率</span><span class="v">UNKNOWN</span></div>
+        <div class="ledger-cell"><span class="k">私下整改数</span><span class="v">UNKNOWN</span></div>
+      </div>
+    </section>
+
+    <!-- Zone 7 -->
+    <section class="panel" aria-label="Peer Comparison and Version History">
+      <h2>Zone 7 · 同批横向对比带与版本历史</h2>
+      <div class="peer-grid"><a class="peer-card" href="../fzf/index.html">  <span class="peer-repo">junegunn/fzf</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../llm/index.html">  <span class="peer-repo">simonw/llm</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">4/4 沙箱实测完成 · 待独立公证签发</span></a><a class="peer-card" href="../ripgrep/index.html">  <span class="peer-repo">BurntSushi/ripgrep</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../jq/index.html">  <span class="peer-repo">jqlang/jq</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../uv/index.html">  <span class="peer-repo">astral-sh/uv</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../fd/index.html">  <span class="peer-repo">sharkdp/fd</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../alacritty/index.html">  <span class="peer-repo">alacritty/alacritty</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../atuin/index.html">  <span class="peer-repo">atuinsh/atuin</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../bat/index.html">  <span class="peer-repo">sharkdp/bat</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../biome/index.html">  <span class="peer-repo">biomejs/biome</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../bottom/index.html">  <span class="peer-repo">ClementTsang/bottom</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a><a class="peer-card" href="../btop/index.html">  <span class="peer-repo">aristocratos/btop</span>  <span class="peer-cat">C2 Terminal CLIs</span>  <span class="peer-status">Scoped Check（未评级）</span></a></div>
+      <p class="muted-note" style="margin-top:10px;">同类优先展示前 12 项（其余 87 项请参阅总目录） · <a href="../../index.html#ratings-showcase">查看全部分类实测目录 →</a></p>
+      
+    </section>
+
+    <!-- Zone 8 -->
+    <section class="panel" aria-label="FDO Passport and Maintainer Channel">
+      <h2>Zone 8 · FDO 机读护照、密码学指纹与维护者复测通道</h2>
+      <p class="muted-note">机读护照内的候选数值（如 computed_candidate_stars / preview_stars）仅供协议机读对账，未经独立公证签发，绝不作为正式星级展示。</p>
+      <div class="fdo-links">
+        <a class="btn btn-dark" href="./fdo-header.json">查看 FDO 头元数据 (fdo-header.json)</a>
+        <a class="btn btn-dark" href="./record.json">查看原始评级记录 (record.json)</a>
+      </div>
+      <div class="hash-table">
+        <div><strong>FDO PID:</strong> redcrag:fdo:helm-5692894</div>
+        <div><strong>canonical_record_sha256:</strong> a9312be84d29ed0d2746919954d6a5c27c0c33f4b0ee93d0eeccca3c36641d39</div>
+        <div><strong>evidence_bundle_sha256:</strong> 84f01a6457d42cfe92d47a6c667d9eb12745994d5734ac7dd4cb7adb4004a76a</div>
+        <div><strong>notary_attestation.status:</strong> scoped_unrated</div>
+      </div>
+      <div class="cta-row">
+        <a class="btn" href="https://github.com/joy7758/redcrag/issues/new?template=rating-request.yml" target="_blank" rel="noopener noreferrer">维护者发现误判或已修复？申请免费复测</a>
+        <a class="btn btn-dark" href="../../index.html#private-demo">开发团队需要防伪私有交付单 →</a>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var buttons = document.querySelectorAll('.copy-action-btn');
+      buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var srcId = btn.getAttribute('data-copy-source') || '';
+          var targetEl = srcId ? document.getElementById(srcId) : null;
+          var txt = targetEl ? (targetEl.textContent || '') : '';
+          var fb = btn.parentElement ? btn.parentElement.querySelector('.copy-feedback') : null;
+          if (!txt) return;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(function () {
+              if (fb) fb.textContent = '已复制';
+            }).catch(function () {
+              if (fb) fb.textContent = '请手动复制';
+            });
+          } else if (fb) {
+            fb.textContent = '请手动复制';
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

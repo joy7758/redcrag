@@ -649,6 +649,34 @@
       background: #fef2f2;
       color: #991b1b;
     }
+    .rc-skip-signal {
+      margin-top: 8px;
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid #E2E4EA;
+      background: #F9F9F9;
+      color: #374151;
+    }
+    .rc-skip-signal.is-unknown { background: #FFFDF0; border-color: #FACC15; color: #854D0E; }
+    .rc-skip-signal.is-zero { background: #F0FDF4; border-color: #86EFAC; color: #166534; }
+    .rc-skip-signal.is-nonzero { background: #FEF2F2; border-color: #FCA5A5; color: #991B1B; }
+    .pd-signal-row {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid #E2E4EA;
+      background: #F9F9F9;
+      color: #232233;
+    }
+    .pd-signal-row.is-unknown { background: #FFFDF0; border-color: #FACC15; color: #854D0E; }
+    .pd-signal-row.is-zero { background: #F0FDF4; border-color: #86EFAC; color: #166534; }
+    .pd-signal-row.is-nonzero { background: #FEF2F2; border-color: #FCA5A5; color: #991B1B; }
 
     .carousel-dots {
       display: flex;
@@ -2470,21 +2498,21 @@
   "release_phase": "p0_archive",
   "updated_at": "2026-11-30",
   "transparency_ledger": {
-    "batch_id": "batch-drop-02",
-    "audited_repos_total": 15,
+    "audited_repos_total": 100,
+    "batch_id": "batch-drop-03",
     "complete_4_of_4_pending_notary": 2,
-    "scoped_unrated_count": 13,
-    "official_rated_count": 0,
     "external_submissions_total": 0,
-    "self_control_can_self_approve": false,
-    "note_zh": "第 1 至 2 批累计查了 15 个热门开源与 AI 项目。fzf 和 llm 已跑完 4 项真机沙箱实测并进入待独立公证状态，oil-ui 为局部混合核查，其余 12 个为锁定源码静态实证（未正式定级）；全部结论均有源码或容器原件兜底，当前仅公开 P0 只读归档证据，未展示正式星级。"
+    "note_zh": "第 1 至 3 批累计完成 100 个开源与 AI 工具项目归档留档：2 个已完成 4/4 沙箱全测待独立公证（fzf、llm），98 个为局部或源码静态实证未定级状态；全部结论均有锁定提交源码与静态/容器证据原件可复核，当前仅公开 P0 只读归档。",
+    "official_rated_count": 0,
+    "scoped_unrated_count": 98,
+    "self_control_can_self_approve": false
   },
-  "record_count": 15,
+  "record_count": 100,
   "historical_record_count": 0,
   "catalog_lite_rel": "ratings/catalog-lite.json",
-  "catalog_lite_sha256": "37d0d5b92c7d03e4f2c9bbdf130e09205caef34929bacb7a57a95a95f22351cb",
-  "modified_csv_sha256": "501789a3e4118e6dfa5c25a183616de687de6d601c7549b8aa5daf6c08db25d1",
-  "all_jsonl_gz_sha256": "cf15468eb65682a31841872ce38167cb60c20d6b47bbe6c8d94ce34167a076ba"
+  "catalog_lite_sha256": "c8c38279c6560298a1e4c0895e3c9c5e3034767fe4f39431e7ec56898d61d2bf",
+  "modified_csv_sha256": "f58347119fd24a89654096673db4d8fc0b0fcad918dc8c850bc7e3840c9d4f73",
+  "all_jsonl_gz_sha256": "ca181396d84afc6e0de9375deefcb9d0bd8cfe8545d5818b5b0f4140b6a8d296"
 }
 </script>
   <!-- REDCRAG_RATINGS_DATA_END -->
@@ -2986,6 +3014,40 @@
         return { label: '仅查源码 · 未评级', cls: 'is-static' };
       }
 
+      function formatSkipSignalInfo(skipCount) {
+        if (typeof skipCount !== 'number' || !isFinite(skipCount)) {
+          return {
+            state: 'UNKNOWN',
+            cls: 'is-unknown',
+            cardText: '跳测扫描：UNKNOWN（未覆盖或部分可读）',
+            drawerText: '测试跳过静态覆盖：UNKNOWN（目标技术栈未覆盖或存在受限文件，不记为 0 跳过）'
+          };
+        }
+        if (skipCount === 0) {
+          return {
+            state: 'VERIFIED_ZERO',
+            cls: 'is-zero',
+            cardText: '跳测扫描：已覆盖 · 0 处跳过',
+            drawerText: '测试跳过静态覆盖：已覆盖 · 检出 0 处跳过'
+          };
+        }
+        return {
+          state: 'OBSERVED',
+          cls: 'is-nonzero',
+          cardText: '跳测扫描：检出 ' + skipCount + ' 处跳过',
+          drawerText: '测试跳过静态覆盖：已覆盖 · 检出 ' + skipCount + ' 处跳过'
+        };
+      }
+
+      function lookupCatalogRec(rec, isHist) {
+        if (isHist || !rec || !Array.isArray(ALL_RECORDS)) return null;
+        for (var i = 0; i < ALL_RECORDS.length; i++) {
+          var cr = ALL_RECORDS[i];
+          if (cr && (cr.id === rec.id || cr.slug === rec.slug)) return cr;
+        }
+        return null;
+      }
+
       function resolveDrawerDetailTarget(entry) {
         var rec = entry && entry.rec ? entry.rec : {};
         var isHist = !!(entry && entry.isHistory);
@@ -3382,6 +3444,13 @@
         });
         projectDrawerEl.appendChild(dimsGrid);
 
+        var catMatch = lookupCatalogRec(rec, isHist);
+        var drawerSkipCount = catMatch ? catMatch.skip_count : null;
+        var dSkipSig = formatSkipSignalInfo(drawerSkipCount);
+        var dSigRow = createEl('div', 'pd-signal-row ' + dSkipSig.cls, dSkipSig.drawerText);
+        dSigRow.setAttribute('data-skip-state', dSkipSig.state);
+        projectDrawerEl.appendChild(dSigRow);
+
         // Separate static_source supplement if any
         var staticItems = [];
         if (rec.effective_dimensions) {
@@ -3640,6 +3709,11 @@
 
           var pill = createEl('span', 'rc-track-pill ' + tb.cls, tb.label);
           card.appendChild(pill);
+
+          var skipSig = formatSkipSignalInfo(rec.skip_count);
+          var skipSpan = createEl('span', 'rc-skip-signal ' + skipSig.cls, skipSig.cardText);
+          skipSpan.setAttribute('data-skip-state', skipSig.state);
+          card.appendChild(skipSpan);
 
           function selectCard() {
             if (SAFE_FDO_COMPONENT_RE.test(rec.slug || '')) {
