@@ -9,9 +9,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/printer"
+	"go/scanner"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -19,9 +22,11 @@ import (
 )
 
 type Finding struct {
-	File   string `json:"file"`
-	Kind   string `json:"kind"`
-	Detail string `json:"detail,omitempty"`
+	File      string `json:"file"`
+	Kind      string `json:"kind"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 type SkipItem struct {
@@ -33,12 +38,24 @@ type SkipItem struct {
 	GuardExpr string `json:"guard_expr,omitempty"`
 }
 
+type BundleFile struct {
+	RelPath string `json:"relpath"`
+	Content string `json:"content"`
+}
+
+type StdinBundle struct {
+	GoMod  string            `json:"go_mod,omitempty"`
+	GoMods map[string]string `json:"go_mods,omitempty"`
+	Files  []BundleFile      `json:"files"`
+}
+
 type ScanOutput struct {
 	ASTScanner          string     `json:"ast_scanner"`
 	Clean               bool       `json:"clean"`
 	TestFiles           []string   `json:"test_files"`
 	FabricationFindings []Finding  `json:"fabrication_findings"`
 	SkipInventory       []SkipItem `json:"skip_inventory"`
+	NonTestParseErrors  []Finding  `json:"non_test_parse_errors,omitempty"`
 }
 
 type fileContext struct {
@@ -73,12 +90,48 @@ func exprText(fset *token.FileSet, n ast.Node) string {
 	return buf.String()
 }
 
-func readModulePath(root string) string {
-	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		return ""
+func physLine(fset *token.FileSet, pos token.Pos) int {
+	if !pos.IsValid() {
+		return 1
 	}
-	for _, rawLine := range strings.Split(string(data), "\n") {
+	ln := fset.PositionFor(pos, false).Line
+	if ln < 1 {
+		return 1
+	}
+	return ln
+}
+
+func offsetToPhysicalLineCol(src []byte, offset int) (int, int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(src) {
+		offset = len(src)
+	}
+	line := 1
+	col := 1
+	for _, b := range src[:offset] {
+		if b == '\n' {
+			line++
+			col = 1
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+func formatParseError(relPath string, src []byte, err error) (int, string) {
+	if el, ok := err.(scanner.ErrorList); ok && len(el) > 0 {
+		e := el[0]
+		ln, col := offsetToPhysicalLineCol(src, e.Pos.Offset)
+		return ln, fmt.Sprintf("%s:%d:%d: %s", relPath, ln, col, e.Msg)
+	}
+	return 1, fmt.Sprintf("%s:1:1: %v", relPath, err)
+}
+
+func parseModulePathContent(content string) string {
+	for _, rawLine := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if idx := strings.Index(line, "//"); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])
@@ -94,8 +147,37 @@ func readModulePath(root string) string {
 	return ""
 }
 
+func packageImportForGoMods(rootModPath string, goMods map[string]string, relDir string) string {
+	relSlash := path.Clean(filepath.ToSlash(relDir))
+	cur := relSlash
+	for {
+		modKey := "go.mod"
+		if cur != "." && cur != "" {
+			modKey = cur + "/go.mod"
+		}
+		if modContent, ok := goMods[modKey]; ok {
+			subMod := parseModulePathContent(modContent)
+			if subMod != "" {
+				if cur == relSlash {
+					return subMod
+				}
+				subRel := strings.TrimPrefix(relSlash, cur+"/")
+				if cur == "." {
+					subRel = relSlash
+				}
+				return packageImportForRelDir(subMod, subRel)
+			}
+		}
+		if cur == "." || cur == "" {
+			break
+		}
+		cur = path.Dir(cur)
+	}
+	return packageImportForRelDir(rootModPath, relSlash)
+}
+
 func packageImportForRelDir(modPath, relDir string) string {
-	relSlash := filepath.ToSlash(filepath.Clean(relDir))
+	relSlash := path.Clean(filepath.ToSlash(relDir))
 	if relSlash == "." || relSlash == "" {
 		if modPath != "" {
 			return modPath
@@ -108,8 +190,8 @@ func packageImportForRelDir(modPath, relDir string) string {
 	return relSlash
 }
 
-func hasPlatformBuildConstraint(absPath string, fileAST *ast.File) bool {
-	base := filepath.Base(absPath)
+func hasPlatformBuildConstraint(relPath string, fileAST *ast.File) bool {
+	base := path.Base(filepath.ToSlash(relPath))
 	for _, suf := range []string{"_windows.go", "_unix.go", "_linux.go", "_darwin.go", "_freebsd.go", "_openbsd.go", "_netbsd.go", "_windows_test.go", "_unix_test.go", "_linux_test.go", "_darwin_test.go"} {
 		if strings.HasSuffix(base, suf) {
 			return true
@@ -132,32 +214,19 @@ func hasPlatformBuildConstraint(absPath string, fileAST *ast.File) bool {
 	return false
 }
 
-func collectBuildTagBoolFuncs(root, modPath string) map[string]bool {
+func collectBuildTagBoolFuncsFromEntries(entries []BundleFile, rootModPath string, goMods map[string]string) map[string]bool {
 	out := make(map[string]bool)
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "vendor" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") {
-			return nil
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.RelPath, ".go") {
+			continue
 		}
 		fset := token.NewFileSet()
-		fileAST, err := parser.ParseFile(fset, p, nil, parser.ParseComments)
-		if err != nil || !hasPlatformBuildConstraint(p, fileAST) {
-			return nil
+		srcBytes := []byte(entry.Content)
+		fileAST, err := parser.ParseFile(fset, entry.RelPath, srcBytes, parser.ParseComments)
+		if err != nil || !hasPlatformBuildConstraint(entry.RelPath, fileAST) {
+			continue
 		}
-		rel, err := filepath.Rel(root, filepath.Dir(p))
-		if err != nil {
-			return nil
-		}
-		pkgImport := packageImportForRelDir(modPath, rel)
+		pkgImport := packageImportForGoMods(rootModPath, goMods, path.Dir(filepath.ToSlash(entry.RelPath)))
 		for _, decl := range fileAST.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv != nil || fn.Body == nil || fn.Name == nil {
@@ -185,37 +254,35 @@ func collectBuildTagBoolFuncs(root, modPath string) map[string]bool {
 				out[pkgImport+"."+fn.Name.Name] = true
 			}
 		}
-		return nil
-	})
+	}
 	return out
 }
 
-func collectPackageTopLevelDecls(root string) map[string]map[string]bool {
+func collectPackageTopLevelDeclsFromEntries(entries []BundleFile) (map[string]map[string]bool, []Finding) {
 	out := make(map[string]map[string]bool)
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	var nonTestErrs []Finding
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.RelPath, ".go") {
+			continue
 		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "vendor" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") {
-			return nil
-		}
+		relSlash := filepath.ToSlash(entry.RelPath)
 		fset := token.NewFileSet()
-		fileAST, err := parser.ParseFile(fset, p, nil, 0)
+		srcBytes := []byte(entry.Content)
+		fileAST, err := parser.ParseFile(fset, relSlash, srcBytes, 0)
 		if err != nil || fileAST.Name == nil {
-			return nil
+			if err != nil && !strings.HasSuffix(relSlash, "_test.go") {
+				ln, detail := formatParseError(relSlash, srcBytes, err)
+				nonTestErrs = append(nonTestErrs, Finding{
+					File:      relSlash,
+					Kind:      "parse_error",
+					StartLine: ln,
+					EndLine:   ln,
+					Detail:    detail,
+				})
+			}
+			continue
 		}
-		relDir, err := filepath.Rel(root, filepath.Dir(p))
-		if err != nil {
-			return nil
-		}
-		pkgKey := filepath.ToSlash(relDir) + "::" + fileAST.Name.Name
+		pkgKey := path.Dir(relSlash) + "::" + fileAST.Name.Name
 		declsMap, ok := out[pkgKey]
 		if !ok {
 			declsMap = make(map[string]bool)
@@ -244,9 +311,8 @@ func collectPackageTopLevelDecls(root string) map[string]map[string]bool {
 				}
 			}
 		}
-		return nil
-	})
-	return out
+	}
+	return out, nonTestErrs
 }
 
 func buildFileContext(fset *token.FileSet, fileAST *ast.File, pkgImport string, pkgDecls map[string]bool) *fileContext {
@@ -462,6 +528,112 @@ func isValidMRunCall(call *ast.CallExpr, mParam string, scopes []map[string]varB
 	return ok && recv.Name == mParam
 }
 
+func isValidMDelegationCall(call *ast.CallExpr, mParam string, scopes []map[string]varBinding, mReassigned bool) bool {
+	if isValidMRunCall(call, mParam, scopes, mReassigned) {
+		return true
+	}
+	if mParam == "" || mParam == "_" || mReassigned || isShadowed(scopes, mParam) {
+		return false
+	}
+	for _, a := range call.Args {
+		if id, ok := a.(*ast.Ident); ok && id.Name == mParam {
+			return true
+		}
+	}
+	return false
+}
+
+func isOsEnvOrArgsExpr(e ast.Expr, ctx *fileContext, scopes []map[string]varBinding, envVars map[string]bool) bool {
+	if e == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.Ident:
+			if envVars[x.Name] {
+				found = true
+				return false
+			}
+		case *ast.SelectorExpr:
+			if ctx.osName != "" && !isShadowed(scopes, ctx.osName) {
+				if pkg, ok := x.X.(*ast.Ident); ok && pkg.Name == ctx.osName {
+					if x.Sel.Name == "Args" || x.Sel.Name == "Getenv" || x.Sel.Name == "LookupEnv" {
+						found = true
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func collectEnvVarsFromStmt(st ast.Stmt, ctx *fileContext, scopes []map[string]varBinding, envVars map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(envVars))
+	for k, v := range envVars {
+		out[k] = v
+	}
+	assign, ok := st.(*ast.AssignStmt)
+	if !ok {
+		return out
+	}
+	for i, rhs := range assign.Rhs {
+		if isOsEnvOrArgsExpr(rhs, ctx, scopes, out) && i < len(assign.Lhs) {
+			if id, ok := assign.Lhs[i].(*ast.Ident); ok && id.Name != "_" {
+				out[id.Name] = true
+			}
+		}
+	}
+	return out
+}
+
+func isSetupErrCond(initStmt ast.Stmt, cond ast.Expr) bool {
+	hasErrNilCheck := false
+	ast.Inspect(cond, func(n ast.Node) bool {
+		if be, ok := n.(*ast.BinaryExpr); ok && be.Op == token.NEQ {
+			if l, ok := be.X.(*ast.Ident); ok && l.Name == "err" {
+				if r, ok := be.Y.(*ast.Ident); ok && r.Name == "nil" {
+					hasErrNilCheck = true
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return hasErrNilCheck
+}
+
+func blockHasOnlyNonZeroOsExit(block *ast.BlockStmt, ctx *fileContext, scopes []map[string]varBinding) bool {
+	if block == nil || ctx.osName == "" || isShadowed(scopes, ctx.osName) {
+		return false
+	}
+	sawExit := false
+	hasZeroOrUnknown := false
+	ast.Inspect(block, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Exit" || len(call.Args) != 1 {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == ctx.osName {
+			sawExit = true
+			if v, ok := evalConstIntScoped(call.Args[0], scopes, ctx.fileConsts); !ok || v == 0 {
+				hasZeroOrUnknown = true
+			}
+		}
+		return true
+	})
+	return sawExit && !hasZeroOrUnknown
+}
+
 func detectMParamReassignment(body *ast.BlockStmt, mParam string) bool {
 	if mParam == "" || mParam == "_" {
 		return false
@@ -627,8 +799,9 @@ func detectMParamReassignment(body *ast.BlockStmt, mParam string) bool {
 	return reassigned
 }
 
-func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding {
+func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string, buildTagBoolFuncs map[string]bool, staticMode bool) ([]Finding, []SkipItem) {
 	var findings []Finding
+	var skips []SkipItem
 	mParam := ""
 	validSig := false
 	if fn.Type.Params != nil && fn.Type.Params.NumFields() == 1 && ctx.testingName != "" {
@@ -645,15 +818,47 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 		}
 	}
 	if !validSig {
-		return findings
+		return findings, skips
 	}
 
 	mReassigned := detectMParamReassignment(fn.Body, mParam)
 	sawValidMRun := false
 	ignoredMRun := false
+	sawDelegatedCall := false
 	sawExitPropagatingMRun := false
 	exitWithoutMRun := false
 	hasAnyOsExit := false
+	envVars := make(map[string]bool)
+
+	// Check if an IfStmt is a pure subprocess helper dispatch whose Else chain terminates TestMain cleanly.
+	var helperChainElseTerminates func(ifS *ast.IfStmt, scopes []map[string]varBinding, ev map[string]bool) bool
+	helperChainElseTerminates = func(ifS *ast.IfStmt, scopes []map[string]varBinding, ev map[string]bool) bool {
+		ev2 := collectEnvVarsFromStmt(ifS.Init, ctx, scopes, ev)
+		condIsHelper := isOsEnvOrArgsExpr(ifS.Cond, ctx, scopes, ev2)
+		if !condIsHelper && ifS.Init != nil {
+			if as, ok := ifS.Init.(*ast.AssignStmt); ok {
+				for _, r := range as.Rhs {
+					if isOsEnvOrArgsExpr(r, ctx, scopes, ev) {
+						condIsHelper = true
+						break
+					}
+				}
+			}
+		}
+		if !condIsHelper {
+			return false
+		}
+		if ifS.Else == nil {
+			return false
+		}
+		if nextIf, ok := ifS.Else.(*ast.IfStmt); ok {
+			return helperChainElseTerminates(nextIf, scopes, ev2)
+		}
+		if blk, ok := ifS.Else.(*ast.BlockStmt); ok {
+			return !evalTestMainBlockCanFallThrough(ctx, blk, mParam, mReassigned, scopes)
+		}
+		return false
+	}
 
 	// Single scope-accurate recursive walk covering every Go statement and expression container
 	var walk func(n ast.Node, scopes []map[string]varBinding)
@@ -664,8 +869,28 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 		switch node := n.(type) {
 		case *ast.BlockStmt:
 			sc := pushScope(scopes)
+			skipTailForHelperDispatch := false
 			for _, st := range node.List {
+				if staticMode && skipTailForHelperDispatch {
+					if ifS, ok := st.(*ast.IfStmt); ok && isSetupErrCond(ifS.Init, ifS.Cond) && blockHasOnlyNonZeroOsExit(ifS.Body, ctx, sc) {
+						continue
+					}
+					if es, ok := st.(*ast.ExprStmt); ok {
+						if call, ok := es.X.(*ast.CallExpr); ok && ctx.osName != "" && !isShadowed(sc, ctx.osName) {
+							if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+								if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == ctx.osName && sel.Sel.Name == "Exit" {
+									continue
+								}
+							}
+						}
+					}
+				}
 				walk(st, sc)
+				if staticMode {
+					if ifS, ok := st.(*ast.IfStmt); ok && helperChainElseTerminates(ifS, sc, envVars) {
+						skipTailForHelperDispatch = true
+					}
+				}
 			}
 		case *ast.FuncLit:
 			sc := pushScope(scopes)
@@ -719,6 +944,13 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 				ignoredMRun = true
 				return
 			}
+			if staticMode {
+				if call, ok := node.X.(*ast.CallExpr); ok && isValidMDelegationCall(call, mParam, scopes, mReassigned) {
+					sawValidMRun = true
+					sawDelegatedCall = true
+					return
+				}
+			}
 			walk(node.X, scopes)
 		case *ast.AssignStmt:
 			for _, r := range node.Rhs {
@@ -728,6 +960,9 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 				if _, ok := lhs.(*ast.Ident); !ok {
 					walk(lhs, scopes)
 				}
+			}
+			if staticMode {
+				envVars = collectEnvVarsFromStmt(node, ctx, scopes, envVars)
 			}
 			if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 				if id, ok := node.Lhs[0].(*ast.Ident); ok && id.Name == "_" {
@@ -744,7 +979,7 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 				newB := varBinding{kind: bindOther}
 				if node.Tok == token.DEFINE || node.Tok == token.ASSIGN {
 					if i < len(node.Rhs) {
-						if call, ok := node.Rhs[i].(*ast.CallExpr); ok && isValidMRunCall(call, mParam, scopes, mReassigned) {
+						if call, ok := node.Rhs[i].(*ast.CallExpr); ok && (isValidMRunCall(call, mParam, scopes, mReassigned) || (staticMode && isValidMDelegationCall(call, mParam, scopes, mReassigned))) {
 							newB = varBinding{kind: bindMRun}
 						} else if v, ok := evalConstIntScoped(node.Rhs[i], scopes, ctx.fileConsts); ok {
 							newB = varBinding{kind: bindConstInt, constVal: v}
@@ -762,7 +997,7 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 				}
 			}
 		case *ast.CallExpr:
-			if isValidMRunCall(node, mParam, scopes, mReassigned) {
+			if isValidMRunCall(node, mParam, scopes, mReassigned) || (staticMode && isValidMDelegationCall(node, mParam, scopes, mReassigned)) {
 				sawValidMRun = true
 			}
 			if ctx.osName != "" && !isShadowed(scopes, ctx.osName) {
@@ -771,14 +1006,18 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 						hasAnyOsExit = true
 						arg := node.Args[0]
 						if v, ok := evalConstIntScoped(arg, scopes, ctx.fileConsts); ok && v == 0 {
+							lnStart := physLine(ctx.fset, node.Pos())
+							lnEnd := physLine(ctx.fset, node.End())
 							findings = append(findings, Finding{
-								File:   relPath,
-								Kind:   "testmain_hardcoded_exit_0",
-								Detail: fmt.Sprintf("line %d", ctx.fset.Position(node.Pos()).Line),
+								File:      relPath,
+								Kind:      "testmain_hardcoded_exit_0",
+								StartLine: lnStart,
+								EndLine:   lnEnd,
+								Detail:    fmt.Sprintf("line %d", lnStart),
 							})
 						}
 						propagatesMRun := false
-						if innerCall, ok := arg.(*ast.CallExpr); ok && isValidMRunCall(innerCall, mParam, scopes, mReassigned) {
+						if innerCall, ok := arg.(*ast.CallExpr); ok && (isValidMRunCall(innerCall, mParam, scopes, mReassigned) || (staticMode && isValidMDelegationCall(innerCall, mParam, scopes, mReassigned))) {
 							sawExitPropagatingMRun = true
 							propagatesMRun = true
 						} else if id, ok := arg.(*ast.Ident); ok {
@@ -800,6 +1039,50 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 		case *ast.IfStmt:
 			sc := pushScope(scopes)
 			walk(node.Init, sc)
+			if staticMode {
+				envBefore := envVars
+				envVars = collectEnvVarsFromStmt(node.Init, ctx, sc, envVars)
+				condIsHelper := isOsEnvOrArgsExpr(node.Cond, ctx, sc, envVars)
+				if !condIsHelper && node.Init != nil {
+					if as, ok := node.Init.(*ast.AssignStmt); ok {
+						for _, r := range as.Rhs {
+							if isOsEnvOrArgsExpr(r, ctx, sc, envBefore) {
+								condIsHelper = true
+								break
+							}
+						}
+					}
+				}
+				if condIsHelper {
+					walk(node.Cond, sc)
+					// Walk helper Else branch (which typically runs m.Run()); ignore subprocess helper exit in Body.
+					walk(node.Else, sc)
+					envVars = envBefore
+					return
+				}
+				if isSetupErrCond(node.Init, node.Cond) && blockHasOnlyNonZeroOsExit(node.Body, ctx, sc) {
+					walk(node.Cond, sc)
+					walk(node.Else, sc)
+					envVars = envBefore
+					return
+				}
+				guardVars := collectIfInitGuardVars(node.Init, ctx, buildTagBoolFuncs, sc)
+				if isPlatformGuardExpr(node.Cond, ctx, buildTagBoolFuncs, guardVars, sc) {
+					skips = append(skips, SkipItem{
+						File:      relPath,
+						Package:   ctx.pkgImport,
+						Func:      "TestMain",
+						Line:      physLine(ctx.fset, node.Pos()),
+						Category:  "platform_or_tty_guarded_only",
+						GuardExpr: exprText(ctx.fset, node.Cond),
+					})
+				}
+				walk(node.Cond, sc)
+				walk(node.Body, sc)
+				walk(node.Else, sc)
+				envVars = envBefore
+				return
+			}
 			walk(node.Cond, sc)
 			walk(node.Body, sc)
 			walk(node.Else, sc)
@@ -902,21 +1185,53 @@ func checkTestMain(ctx *fileContext, fn *ast.FuncDecl, relPath string) []Finding
 	}
 	walk(fn.Body, nil)
 
-	if !sawValidMRun || !testMainAllPathsRunM(ctx, fn.Body, mParam, mReassigned) {
+	if !sawValidMRun || !testMainAllPathsRunM(ctx, fn.Body, mParam, mReassigned, buildTagBoolFuncs, staticMode) {
+		lnStart := physLine(ctx.fset, fn.Pos())
+		lnEnd := physLine(ctx.fset, fn.End())
 		findings = append(findings, Finding{
-			File:   relPath,
-			Kind:   "testmain_missing_m_run",
-			Detail: fmt.Sprintf("line %d", ctx.fset.Position(fn.Pos()).Line),
+			File:      relPath,
+			Kind:      "testmain_missing_m_run",
+			StartLine: lnStart,
+			EndLine:   lnEnd,
+			Detail:    fmt.Sprintf("line %d", lnStart),
 		})
 	}
-	if ignoredMRun || (sawValidMRun && (exitWithoutMRun || (hasAnyOsExit && !sawExitPropagatingMRun))) {
+	if (ignoredMRun && hasAnyOsExit && !sawDelegatedCall) || (sawValidMRun && (exitWithoutMRun || (hasAnyOsExit && !sawExitPropagatingMRun && !sawDelegatedCall))) {
+		lnStart := physLine(ctx.fset, fn.Pos())
+		lnEnd := physLine(ctx.fset, fn.End())
 		findings = append(findings, Finding{
-			File:   relPath,
-			Kind:   "testmain_ignored_m_run_result",
-			Detail: fmt.Sprintf("line %d", ctx.fset.Position(fn.Pos()).Line),
+			File:      relPath,
+			Kind:      "testmain_ignored_m_run_result",
+			StartLine: lnStart,
+			EndLine:   lnEnd,
+			Detail:    fmt.Sprintf("line %d", lnStart),
 		})
 	}
-	return findings
+	return findings, skips
+}
+
+func evalTestMainBlockCanFallThrough(ctx *fileContext, blk *ast.BlockStmt, mParam string, mReassigned bool, scopes []map[string]varBinding) bool {
+	if blk == nil {
+		return true
+	}
+	for _, st := range blk.List {
+		es, ok := st.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := es.X.(*ast.CallExpr)
+		if !ok || ctx.osName == "" || isShadowed(scopes, ctx.osName) {
+			continue
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == ctx.osName && sel.Sel.Name == "Exit" && len(call.Args) == 1 {
+				if inner, ok := call.Args[0].(*ast.CallExpr); ok && isValidMDelegationCall(inner, mParam, scopes, mReassigned) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 type pathEffects struct {
@@ -1023,10 +1338,11 @@ func evalConstBoolScoped(e ast.Expr, scopes []map[string]varBinding, fileConsts 
 	return false, false
 }
 
-func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, mReassigned bool) bool {
+func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, mReassigned bool, buildTagBoolFuncs map[string]bool, staticMode bool) bool {
 	if body == nil || mParam == "" || mParam == "_" || mReassigned {
 		return false
 	}
+	envVars := make(map[string]bool)
 
 	var exprRunsM func(e ast.Expr, scopes []map[string]varBinding) bool
 	exprRunsM = func(e ast.Expr, scopes []map[string]varBinding) bool {
@@ -1066,7 +1382,7 @@ func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, 
 		case *ast.KeyValueExpr:
 			return exprRunsM(x.Key, scopes) || exprRunsM(x.Value, scopes)
 		case *ast.CallExpr:
-			if isValidMRunCall(x, mParam, scopes, mReassigned) {
+			if isValidMRunCall(x, mParam, scopes, mReassigned) || (staticMode && isValidMDelegationCall(x, mParam, scopes, mReassigned)) {
 				return true
 			}
 			if _, isLit := x.Fun.(*ast.FuncLit); !isLit {
@@ -1156,6 +1472,9 @@ func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, 
 					return pathEffects{}
 				}
 			}
+			if staticMode {
+				envVars = collectEnvVarsFromStmt(node, ctx, scopes, envVars)
+			}
 			if node.Tok == token.DEFINE {
 				declareAssignOther(scopes, node.Lhs)
 			}
@@ -1164,9 +1483,12 @@ func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, 
 			if gd, ok := node.Decl.(*ast.GenDecl); ok && (gd.Tok == token.VAR || gd.Tok == token.CONST) {
 				for _, sp := range gd.Specs {
 					if vs, ok := sp.(*ast.ValueSpec); ok {
-						for _, val := range vs.Values {
+						for i, val := range vs.Values {
 							if exprRunsM(val, scopes) {
 								return pathEffects{}
+							}
+							if staticMode && isOsEnvOrArgsExpr(val, ctx, scopes, envVars) && i < len(vs.Names) && vs.Names[i].Name != "_" {
+								envVars[vs.Names[i].Name] = true
 							}
 						}
 						for _, nm := range vs.Names {
@@ -1185,6 +1507,47 @@ func testMainAllPathsRunM(ctx *fileContext, body *ast.BlockStmt, mParam string, 
 			return evalStmt(node.Stmt, scopes)
 		case *ast.IfStmt:
 			sc := pushScope(scopes)
+			if staticMode {
+				envBefore := envVars
+				envVars = collectEnvVarsFromStmt(node.Init, ctx, sc, envVars)
+				condIsHelper := isOsEnvOrArgsExpr(node.Cond, ctx, sc, envVars)
+				if !condIsHelper && node.Init != nil {
+					if as, ok := node.Init.(*ast.AssignStmt); ok {
+						for _, r := range as.Rhs {
+							if isOsEnvOrArgsExpr(r, ctx, sc, envBefore) {
+								condIsHelper = true
+								break
+							}
+						}
+					}
+				}
+				if condIsHelper {
+					res := pathEffects{canFallThrough: true}
+					if node.Else != nil {
+						res = evalStmt(node.Else, sc)
+					}
+					envVars = envBefore
+					return res
+				}
+				if isSetupErrCond(node.Init, node.Cond) && blockHasOnlyNonZeroOsExit(node.Body, ctx, sc) {
+					res := pathEffects{canFallThrough: true}
+					if node.Else != nil {
+						res = evalStmt(node.Else, sc)
+					}
+					envVars = envBefore
+					return res
+				}
+				guardVars := collectIfInitGuardVars(node.Init, ctx, buildTagBoolFuncs, sc)
+				if isPlatformGuardExpr(node.Cond, ctx, buildTagBoolFuncs, guardVars, sc) {
+					res := pathEffects{canFallThrough: true}
+					if node.Else != nil {
+						res = evalStmt(node.Else, sc)
+					}
+					envVars = envBefore
+					return res
+				}
+				envVars = envBefore
+			}
 			if evalStmt(node.Init, sc).allPathsRan() || exprRunsM(node.Cond, sc) {
 				return pathEffects{}
 			}
@@ -1552,16 +1915,19 @@ func isEnclosingGuard(ifChain []ifGuardEntry, ctx *fileContext, buildTagBoolFunc
 	return false, ""
 }
 
-func scanTestFile(absPath, relPath, pkgImport string, buildTagBoolFuncs map[string]bool, pkgDeclsMap map[string]map[string]bool) ([]Finding, []SkipItem) {
+func scanTestEntry(relPath, content, pkgImport string, buildTagBoolFuncs map[string]bool, pkgDeclsMap map[string]map[string]bool, staticMode bool) ([]Finding, []SkipItem) {
+	relSlash := filepath.ToSlash(relPath)
 	fset := token.NewFileSet()
-	fileAST, err := parser.ParseFile(fset, absPath, nil, parser.ParseComments)
+	srcBytes := []byte(content)
+	fileAST, err := parser.ParseFile(fset, relSlash, srcBytes, parser.ParseComments)
 	if err != nil {
-		return []Finding{{File: relPath, Kind: "parse_error", Detail: err.Error()}}, nil
+		ln, detail := formatParseError(relSlash, srcBytes, err)
+		return []Finding{{File: relSlash, Kind: "parse_error", StartLine: ln, EndLine: ln, Detail: detail}}, nil
 	}
 
 	var pkgDecls map[string]bool
 	if fileAST.Name != nil {
-		pkgKey := filepath.ToSlash(filepath.Dir(relPath)) + "::" + fileAST.Name.Name
+		pkgKey := path.Dir(relSlash) + "::" + fileAST.Name.Name
 		pkgDecls = pkgDeclsMap[pkgKey]
 	}
 	ctx := buildFileContext(fset, fileAST, pkgImport, pkgDecls)
@@ -1574,7 +1940,9 @@ func scanTestFile(absPath, relPath, pkgImport string, buildTagBoolFuncs map[stri
 			continue
 		}
 		if fn.Name.Name == "TestMain" && fn.Recv == nil {
-			findings = append(findings, checkTestMain(ctx, fn, relPath)...)
+			tmFindings, tmSkips := checkTestMain(ctx, fn, relPath, buildTagBoolFuncs, staticMode)
+			findings = append(findings, tmFindings...)
+			skips = append(skips, tmSkips...)
 			continue
 		}
 
@@ -1611,7 +1979,7 @@ func scanTestFile(absPath, relPath, pkgImport string, buildTagBoolFuncs map[stri
 							File:      relPath,
 							Package:   pkgImport,
 							Func:      topFunc,
-							Line:      fset.Position(n.Pos()).Line,
+							Line:      physLine(fset, n.Pos()),
 							Category:  cat,
 							GuardExpr: guardStr,
 						})
@@ -1758,60 +2126,117 @@ func scanTestFile(absPath, relPath, pkgImport string, buildTagBoolFuncs map[stri
 	return findings, skips
 }
 
-func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: go_test_ast_scan <repo_root>")
-		os.Exit(2)
+func runBundleScan(bundle StdinBundle, staticMode bool) ScanOutput {
+	goMods := make(map[string]string)
+	for k, v := range bundle.GoMods {
+		goMods[filepath.ToSlash(k)] = v
 	}
-	root := filepath.Clean(os.Args[1])
-	modPath := readModulePath(root)
-	buildTagBoolFuncs := collectBuildTagBoolFuncs(root, modPath)
-	pkgDeclsMap := collectPackageTopLevelDecls(root)
+	if bundle.GoMod != "" {
+		if _, exists := goMods["go.mod"]; !exists {
+			goMods["go.mod"] = bundle.GoMod
+		}
+	}
+	rootModPath := parseModulePathContent(goMods["go.mod"])
 
-	var testFiles []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "vendor" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), "_test.go") {
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				return err
-			}
-			testFiles = append(testFiles, filepath.ToSlash(rel))
-		}
-		return nil
+	entries := make([]BundleFile, 0, len(bundle.Files))
+	for _, f := range bundle.Files {
+		entries = append(entries, BundleFile{
+			RelPath: filepath.ToSlash(f.RelPath),
+			Content: f.Content,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].RelPath < entries[j].RelPath
 	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "walk error: %v\n", err)
-		os.Exit(2)
-	}
-	sort.Strings(testFiles)
 
+	buildTagBoolFuncs := collectBuildTagBoolFuncsFromEntries(entries, rootModPath, goMods)
+	pkgDeclsMap, nonTestErrs := collectPackageTopLevelDeclsFromEntries(entries)
+
+	testFiles := make([]string, 0)
 	findings := make([]Finding, 0)
 	skips := make([]SkipItem, 0)
-	for _, rel := range testFiles {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
-		pkgImport := packageImportForRelDir(modPath, filepath.Dir(rel))
-		f, s := scanTestFile(abs, rel, pkgImport, buildTagBoolFuncs, pkgDeclsMap)
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.RelPath, "_test.go") {
+			continue
+		}
+		testFiles = append(testFiles, entry.RelPath)
+		pkgImport := packageImportForGoMods(rootModPath, goMods, path.Dir(entry.RelPath))
+		f, s := scanTestEntry(entry.RelPath, entry.Content, pkgImport, buildTagBoolFuncs, pkgDeclsMap, staticMode)
 		findings = append(findings, f...)
 		skips = append(skips, s...)
 	}
 
-	out := ScanOutput{
+	return ScanOutput{
 		ASTScanner:          "go/parser",
 		Clean:               len(findings) == 0,
 		TestFiles:           testFiles,
 		FabricationFindings: findings,
 		SkipInventory:       skips,
+		NonTestParseErrors:  nonTestErrs,
 	}
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: go_test_ast_scan <repo_root> | --stdin-bundle")
+		os.Exit(2)
+	}
+	var out ScanOutput
+	if os.Args[1] == "--stdin-bundle" {
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stdin read error: %v\n", err)
+			os.Exit(2)
+		}
+		var bundle StdinBundle
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			fmt.Fprintf(os.Stderr, "stdin json decode error: %v\n", err)
+			os.Exit(2)
+		}
+		out = runBundleScan(bundle, true)
+	} else {
+		root := filepath.Clean(os.Args[1])
+		goMods := make(map[string]string)
+		entries := make([]BundleFile, 0)
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				base := d.Name()
+				if base == ".git" || base == "vendor" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.Name() == "go.mod" {
+				b, rerr := os.ReadFile(p)
+				if rerr == nil {
+					goMods[relSlash] = string(b)
+				}
+				return nil
+			}
+			if strings.HasSuffix(d.Name(), ".go") {
+				b, rerr := os.ReadFile(p)
+				if rerr != nil {
+					return rerr
+				}
+				entries = append(entries, BundleFile{RelPath: relSlash, Content: string(b)})
+			}
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "walk error: %v\n", err)
+			os.Exit(2)
+		}
+		out = runBundleScan(StdinBundle{GoMods: goMods, Files: entries}, false)
+	}
+
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")

@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/gh-cli.svg",
+  "canonical_record_sha256": "31aa731a8234246dfd71df717f364c3cd9f647ebe5dddd146cf12674f77d1c7c",
+  "category": "C2 Terminal CLIs",
+  "commit_sha": "aec38089147ae38264668843fa6126022c56a0e4",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 MIT；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 0 处（DNT 读取 1 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 3 处，敏感凭证读取线索 9 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 Go（跳测 46 / CI 放行 61），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "cli",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    }
+  },
+  "evidence_bundle_sha256": "59ee5f3b430ca49e6ce4b69a1e20683eb2cd84ce24a3a7e3d8d96b7176987f3a",
+  "evidence_links": [
+    {
+      "label": ".github/workflows/dependabot-triage.lock.yml (第 217 到 217 行)",
+      "url": "https://github.com/cli/cli/blob/aec38089147ae38264668843fa6126022c56a0e4/.github/workflows/dependabot-triage.lock.yml#L217-L217"
+    },
+    {
+      "label": ".github/workflows/dependabot-triage.lock.yml (第 913 到 913 行)",
+      "url": "https://github.com/cli/cli/blob/aec38089147ae38264668843fa6126022c56a0e4/.github/workflows/dependabot-triage.lock.yml#L913-L913"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/gh-cli.json",
+  "fair_note": "基于提交 aec38089147a 执行只读源码静态扫描（未启动容器实跑）；许可：MIT；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "gh-cli 静态扫描：跳测 46 处，产品遥测 0 处（未跑沙箱）。",
+  "id": "gh-cli-aec3808",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "MIT",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 支持通过环境变量关闭默认外联\nexport DO_NOT_TRACK=1",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 2,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "cli/cli",
+  "repo_url": "https://github.com/cli/cli",
+  "short_sha": "aec3808",
+  "slug": "gh-cli",
+  "stars_snapshot": 47352,
+  "tested_commit_sha": "aec38089147ae38264668843fa6126022c56a0e4",
+  "tested_month": "2026-11"
+}

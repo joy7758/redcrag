@@ -40,6 +40,7 @@ from rating_policy_v12 import (
     verify_openssl_ed25519,
 )
 from validate_and_sync_ratings import (
+    BATCH03_CANDIDATES_REL,
     DATA_END_MARKER,
     DATA_START_MARKER,
     FROZEN_SEAL_PATHS,
@@ -47,9 +48,11 @@ from validate_and_sync_ratings import (
     LOCKED_HISTORICAL_BADGE_NAMES,
     MAX_GZIP_SCAN_DECOMPRESSED_BYTES,
     P0_VISIBLE_FORBIDDEN_RE,
+    PREWORK_ARCHIVE_REL,
     REQUIRED_FROZEN_BASELINE_PATHS,
     _bounded_gunzip_bytes,
     _csv_safe_cell,
+    _derive_signal_flags,
     _scan_text_view,
     build_fdo_header_dict,
     build_layered_derived_files,
@@ -61,7 +64,9 @@ from validate_and_sync_ratings import (
     resolve_evidence_relpath,
     validate_and_sync,
     validate_public_link_url,
+    verify_batch03_candidate_reconciliation,
     verify_frozen_baseline_snapshot,
+    verify_prework_frozen_archive_manifest,
 )
 
 # Public RFC 8032 Section 7.1 Test Vector 1 SPKI DER + signatures over fixed sample record
@@ -1130,8 +1135,8 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             # Confirm mock receipt passes parse_and_verify_three_party_receipt BEFORE testing Stage 2 path guards!
             parse_and_verify_three_party_receipt(rcpt_txt, req)
 
-            v3_att = repo / "reports" / "redcrag-series" / "v3-phase31" / "release-attestation.json"
-            v3_lock = repo / ".agents" / "rules" / "redcrag-v3-phase31-release-locked.md"
+            v3_att = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "release-attestation.json"
+            v3_lock = repo / ".agents" / "rules" / "redcrag-v3-batch03-release-locked.md"
             with self.assertRaisesRegex(PolicyError, "requires explicit non-frozen"):
                 validate_and_sync(
                     stage="post-review",
@@ -1146,9 +1151,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                 ".agents/rules/redcrag-v2-release-locked.md",
                 ".AGENTS/RULES/REDCRAG-V2-RELEASE-LOCKED.MD",
                 ".agents/rules/redcrag-v2-batch02-release-locked.md",
+                ".agents/rules/redcrag-v3-phase31-release-locked.md",
                 "interop/redcrag/ratings/index.json",
                 "INTEROP/REDCRAG/RATINGS/INDEX.JSON",
                 "reports/redcrag-series/batch-02-ratings/release-attestation.json",
+                "reports/redcrag-series/v3-phase31/release-attestation.json",
                 "docs/reviews/fake.md",
                 "DOCS/REVIEWS/FAKE.MD",
             ):
@@ -1165,7 +1172,7 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                         lock_rule_out=repo / frozen_rel,
                     )
             # Hardlink pointing to frozen file inode MUST also be rejected before overwrite!
-            hl_frozen = repo / "reports" / "redcrag-series" / "v3-phase31" / "hl-index.json"
+            hl_frozen = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "hl-index.json"
             hl_frozen.parent.mkdir(parents=True, exist_ok=True)
             os.link(repo / "interop" / "redcrag" / "ratings" / "index.json", hl_frozen)
             try:
@@ -1206,11 +1213,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                     repo_root=repo,
                     interop_root=repo / "interop" / "redcrag",
                     review_receipt=rp,
-                    attestation_out=repo / "reports" / "redcrag-series" / "v3-phase31" / "Release-Attestation.json",
-                    lock_rule_out=repo / "reports" / "redcrag-series" / "v3-phase31" / "release-attestation.JSON",
+                    attestation_out=repo / "reports" / "redcrag-series" / "batch-03-ratings" / "Release-Attestation.json",
+                    lock_rule_out=repo / "reports" / "redcrag-series" / "batch-03-ratings" / "release-attestation.JSON",
                 )
-            hl_a = repo / "reports" / "redcrag-series" / "v3-phase31" / "dup-a.json"
-            hl_b = repo / "reports" / "redcrag-series" / "v3-phase31" / "dup-b.md"
+            hl_a = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "dup-a.json"
+            hl_b = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "dup-b.md"
             hl_a.write_text("{}", encoding="utf-8")
             os.link(hl_a, hl_b)
             try:
@@ -1229,7 +1236,7 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             finally:
                 hl_a.unlink(missing_ok=True)
                 hl_b.unlink(missing_ok=True)
-            sym_lock = repo / "reports" / "redcrag-series" / "v3-phase31" / "sym-lock.md"
+            sym_lock = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "sym-lock.md"
             sym_lock.symlink_to(v3_att)
             try:
                 with self.assertRaisesRegex(PolicyError, "symlink forbidden"):
@@ -1248,7 +1255,7 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                 sym_lock.unlink(missing_ok=True)
 
             # Group/world-writable parent directory MUST be rejected
-            ww_dir = repo / "reports" / "redcrag-series" / "v3-phase31" / "ww-parent"
+            ww_dir = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "ww-parent"
             ww_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(ww_dir, 0o777)
             try:
@@ -1432,7 +1439,7 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             # Re-running Stage 2 on existing outputs MUST refuse overwrite (create-only immutability)
             att_saved = v3_att.read_bytes()
             lock_saved = v3_lock.read_bytes()
-            att_fresh = repo / "reports" / "redcrag-series" / "v3-phase31" / "release-attestation-fresh.json"
+            att_fresh = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "release-attestation-fresh.json"
             with self.assertRaisesRegex(PolicyError, "immutable create-only"):
                 validate_and_sync(
                     stage="post-review",
@@ -1472,6 +1479,257 @@ class TestValidateAndSyncRatings(unittest.TestCase):
         max_b = max(rec_lens)
         self.assertLessEqual(mean_b, 900)
         self.assertLessEqual(max_b, 960)
+
+    def test_derive_signal_flags_preserves_none_on_unknown_coverage_or_explicit_null(self) -> None:
+        ev_unknown = {
+            "d2_test": {"runner_kind": "none", "skipped": 0},
+            "static_observations": {
+                "coverage_scope": {"test_skip_coverage": "UNKNOWN"},
+                "observed_skip_count": None,
+                "static_skip_inventory": ["some_hint_never_counted"],
+                "observed_dnt_ref_count": 2,
+                "observed_curl_pipe_product_count": 0,
+            },
+        }
+        flags_u = _derive_signal_flags(ev_unknown)
+        self.assertIsNone(flags_u["skip_count"])
+        self.assertTrue(flags_u["dnt_supported"])
+        self.assertFalse(flags_u["has_curl_pipe"])
+
+        ev_explicit_null = {
+            "static_observations": {
+                "coverage_scope": {"test_skip_coverage": "FULL"},
+                "observed_skip_count": None,
+                "static_skip_inventory": [],
+            }
+        }
+        self.assertIsNone(_derive_signal_flags(ev_explicit_null)["skip_count"])
+
+        ev_covered_zero = {
+            "d2_test": {"runner_kind": "none", "skipped": None},
+            "static_observations": {
+                "coverage_scope": {"test_skip_coverage": "FULL"},
+                "observed_skip_count": 0,
+                "observed_dnt_ref_count": 0,
+                "observed_curl_pipe_product_count": 1,
+            },
+        }
+        flags_z = _derive_signal_flags(ev_covered_zero)
+        self.assertEqual(flags_z["skip_count"], 0)
+        self.assertFalse(flags_z["dnt_supported"])
+        self.assertTrue(flags_z["has_curl_pipe"])
+
+    def test_unknown_skip_count_projects_null_end_to_end_and_html_has_states(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _setup_sandbox_repo(Path(td))
+            ev_path = repo / "reports" / "redcrag-series" / "batch-01-ratings" / "container-evidence" / "browser-use.json"
+            ev_obj = loads_strict_json(ev_path.read_text(encoding="utf-8"))
+            ev_obj["static_observations"]["coverage_scope"] = {"test_skip_coverage": "UNKNOWN"}
+            ev_obj["static_observations"]["observed_skip_count"] = None
+            ev_obj["static_observations"]["static_skip_inventory"] = []
+            ev_path.write_bytes(canonical_json_bytes_pretty(ev_obj))
+
+            idx_p = repo / "interop" / "redcrag" / "ratings" / "index.json"
+            idx_obj = loads_strict_json(idx_p.read_text(encoding="utf-8"))
+            new_ev_sha = sha256_hex(ev_path.read_bytes())
+            for r in idx_obj["records"]:
+                if r["slug"] == "browser-use":
+                    r["evidence_bundle_sha256"] = new_ev_sha
+                    r.pop("canonical_record_sha256", None)
+                    r.pop("payload_sha256", None)
+                    csha, psha = compute_record_canonical_digests(r)
+                    r["canonical_record_sha256"] = csha
+                    r["payload_sha256"] = psha
+            idx_p.write_bytes(canonical_json_bytes_pretty(idx_obj))
+
+            with patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+                res = validate_and_sync(
+                    stage="pre-review",
+                    release_phase="p0_archive",
+                    expected_pubkey_sha256="none",
+                    monitoring_git_dir="none",
+                    repo_root=repo,
+                    interop_root=repo / "interop" / "redcrag",
+                    do_sync=True,
+                )
+            self.assertEqual(res["stage"], "pre-review")
+            self.assertTrue(res["zero_forbidden_terms"])
+            cat = loads_strict_json((repo / "design" / "redcrag-brand-and-site" / "ratings" / "catalog-lite.json").read_text(encoding="utf-8"))
+            by_slug = {r["slug"]: r for r in cat["records"]}
+            self.assertEqual(by_slug["fzf"]["skip_count"], 0)
+            self.assertIn("skip_count", by_slug["browser-use"])
+            self.assertIsNone(by_slug["browser-use"]["skip_count"])
+
+            site_gz_bytes = (repo / "design" / "redcrag-brand-and-site" / "ratings" / "all.jsonl.gz").read_bytes()
+            interop_gz_bytes = (repo / "interop" / "redcrag" / "ratings" / "all.jsonl.gz").read_bytes()
+            self.assertEqual(site_gz_bytes, interop_gz_bytes)
+            jsonl_rows = [
+                loads_strict_json(ln)
+                for ln in gzip.decompress(site_gz_bytes).decode("utf-8").splitlines()
+                if ln.strip()
+            ]
+            jsonl_by_slug = {r["slug"]: r for r in jsonl_rows}
+            self.assertEqual(len(jsonl_by_slug), len(cat["records"]))
+            for slug_k, cat_r in by_slug.items():
+                self.assertIn("skip_count", jsonl_by_slug[slug_k])
+                self.assertEqual(jsonl_by_slug[slug_k]["skip_count"], cat_r["skip_count"])
+                self.assertEqual(jsonl_by_slug[slug_k]["dnt_supported"], cat_r["dnt_supported"])
+                self.assertEqual(jsonl_by_slug[slug_k]["has_curl_pipe"], cat_r["has_curl_pipe"])
+            self.assertEqual(jsonl_by_slug["fzf"]["skip_count"], 0)
+            self.assertIsNone(jsonl_by_slug["browser-use"]["skip_count"])
+
+        real_html = (REPO_ROOT / "design" / "redcrag-brand-and-site" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function formatSkipSignalInfo", real_html)
+        self.assertIn('data-skip-state', real_html)
+        self.assertIn("state: 'UNKNOWN'", real_html)
+        self.assertIn("state: 'VERIFIED_ZERO'", real_html)
+
+    def test_prework_frozen_archive_manifest_blocks_tamper_and_allows_phase32_reviews(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "reports" / "redcrag-series" / "batch-01-ratings").mkdir(parents=True)
+            (repo / "reports" / "redcrag-series" / "batch-02-ratings").mkdir(parents=True)
+            (repo / "reports" / "redcrag-series" / "v3-phase31").mkdir(parents=True)
+            (repo / "reports" / "redcrag-series" / "batch-03-ratings").mkdir(parents=True)
+            (repo / "docs" / "reviews").mkdir(parents=True)
+            (repo / "docs" / "plans").mkdir(parents=True)
+
+            f1 = repo / "reports" / "redcrag-series" / "batch-01-ratings" / "sample.md"
+            f1.write_text("# frozen\n", encoding="utf-8")
+            rev_old = repo / "docs" / "reviews" / "2026-11-29-old.md"
+            rev_old.write_text("# old review\n", encoding="utf-8")
+            lock_f = repo / "docs" / "plans" / "lock.md"
+            lock_f.write_text("# lock\n", encoding="utf-8")
+
+            site_b = b'{"retained":"site"}\n'
+            main_b = b'{"retained":"main"}\n'
+            att_rel = "reports/redcrag-series/v3-phase31/release-attestation.json"
+            att_obj = {
+                "targets": {
+                    "gh_pages_site": {"files": {"ratings/fzf/record.json": {"sha256": sha256_hex(site_b)}}},
+                    "github_main_repo": {"files": {"ratings/fzf/record.json": {"sha256": sha256_hex(main_b)}}},
+                }
+            }
+            att_bytes = canonical_json_bytes_pretty(att_obj)
+            (repo / att_rel).write_bytes(att_bytes)
+
+            exact_map = {
+                "reports/redcrag-series/batch-01-ratings/sample.md": sha256_hex(f1.read_bytes()),
+                att_rel: sha256_hex(att_bytes),
+            }
+            pre_obj = {
+                "phase31_attestation_path": att_rel,
+                "phase31_attestation_sha256": sha256_hex(att_bytes),
+                "protected_exact_prefixes": [
+                    "reports/redcrag-series/batch-01-ratings/",
+                    "reports/redcrag-series/batch-02-ratings/",
+                    "reports/redcrag-series/v3-phase31/",
+                ],
+                "protected_exact_files": exact_map,
+                "protected_append_only_prefix": "docs/reviews/",
+                "protected_append_only_count": 1,
+                "protected_append_only_path_sha256_map": {
+                    sha256_hex("docs/reviews/2026-11-29-old.md".encode("utf-8")): sha256_hex(rev_old.read_bytes())
+                },
+                "protected_append_only_allowed_new_regex": r"^docs/reviews/2026-11-30-redcrag-v3-phase32-.*\.md$",
+                "protected_lock_and_plan_files": {"docs/plans/lock.md": sha256_hex(lock_f.read_bytes())},
+                "retained_15_repos": {
+                    "records": [{"slug": "fzf", "id": "fzf-ed173e7", "repo": "junegunn/fzf", "commit_sha": "ed173e7", "canonical_record_sha256": "abc"}],
+                    "gh_pages_site_files": {"ratings/fzf/record.json": sha256_hex(site_b)},
+                    "github_main_repo_files": {"ratings/fzf/record.json": sha256_hex(main_b)},
+                },
+            }
+            (repo / PREWORK_ARCHIVE_REL).write_bytes(canonical_json_bytes_pretty(pre_obj))
+            idx_data = {"records": [{"slug": "fzf", "id": "fzf-ed173e7", "repo": "junegunn/fzf", "commit_sha": "ed173e7", "canonical_record_sha256": "abc"}]}
+
+            # Adding allowed Phase 3.2 review passes
+            (repo / "docs" / "reviews" / "2026-11-30-redcrag-v3-phase32-postbuild-r1.md").write_text("# pass\n", encoding="utf-8")
+            out = verify_prework_frozen_archive_manifest(
+                repo,
+                index_data=idx_data,
+                expected_site_files={"ratings/fzf/record.json": site_b},
+                expected_interop_files={"ratings/fzf/record.json": main_b},
+                require_manifest=True,
+            )
+            self.assertEqual(out["retained_repos"], 1)
+
+            # Tampering retained record fails
+            bad_idx = {"records": [{"slug": "fzf", "id": "fzf-ed173e7", "repo": "junegunn/fzf", "commit_sha": "tampered", "canonical_record_sha256": "abc"}]}
+            with self.assertRaisesRegex(PolicyError, "drifted"):
+                verify_prework_frozen_archive_manifest(repo, index_data=bad_idx, require_manifest=True)
+
+            # Adding unexpected file under docs/reviews/ fails
+            unauth_rev = repo / "docs" / "reviews" / "random.md"
+            unauth_rev.write_text("# bad\n", encoding="utf-8")
+            with self.assertRaisesRegex(PolicyError, "Unexpected non-phase32"):
+                verify_prework_frozen_archive_manifest(repo, index_data=idx_data, require_manifest=True)
+            unauth_rev.unlink()
+
+            # Adding unexpected dotfile under docs/reviews/ or batch-01-ratings/ fails
+            dot_rev = repo / "docs" / "reviews" / ".hidden.md"
+            dot_rev.write_text("# dot\n", encoding="utf-8")
+            with self.assertRaisesRegex(PolicyError, "Unexpected non-phase32"):
+                verify_prework_frozen_archive_manifest(repo, index_data=idx_data, require_manifest=True)
+            dot_rev.unlink()
+
+            # Adding file symlink under docs/reviews/ fails
+            sym_rev = repo / "docs" / "reviews" / "sym.md"
+            sym_rev.symlink_to(rev_old)
+            with self.assertRaisesRegex(PolicyError, "Forbidden symlink"):
+                verify_prework_frozen_archive_manifest(repo, index_data=idx_data, require_manifest=True)
+            sym_rev.unlink()
+
+            # Adding directory symlink under protected exact prefix fails
+            ext_dir = Path(td) / "ext_dir"
+            ext_dir.mkdir()
+            sym_dir = repo / "reports" / "redcrag-series" / "batch-02-ratings" / "symdir"
+            sym_dir.symlink_to(ext_dir)
+            with self.assertRaisesRegex(PolicyError, "Forbidden symlink"):
+                verify_prework_frozen_archive_manifest(repo, index_data=idx_data, require_manifest=True)
+            sym_dir.unlink()
+
+            # Modifying protected historical file fails
+            f1.write_text("# modified\n", encoding="utf-8")
+            with self.assertRaisesRegex(PolicyError, "Protected exact archive modified"):
+                verify_prework_frozen_archive_manifest(repo, index_data=idx_data, require_manifest=True)
+
+    def test_batch03_candidate_reconciliation_catches_id_or_missing_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "reports" / "redcrag-series" / "batch-03-ratings").mkdir(parents=True)
+            cands = [
+                {
+                    "id": f"repo{i}-1111111",
+                    "slug": f"repo{i}",
+                    "repo": f"org/repo{i}",
+                    "commit_sha": f"{i:040x}",
+                    "evidence_relpath": f"reports/redcrag-series/batch-03-ratings/container-evidence/repo{i}.json",
+                }
+                for i in range(85)
+            ]
+            (repo / BATCH03_CANDIDATES_REL).write_bytes(canonical_json_bytes_pretty({"candidates": cands}))
+            records = [
+                {
+                    **c,
+                    "assessment_track": "static_source_only",
+                    "rating_mode": "scoped_unrated",
+                    "official_stars": None,
+                    "initial_monitoring_policy": "p0_archive",
+                }
+                for c in cands
+            ]
+            idx_base = {"release_phase": "p0_archive", "historical_records": [], "records": records}
+            res = verify_batch03_candidate_reconciliation(repo, idx_base, require_candidates=True)
+            self.assertEqual(res["candidates_matched"], 85)
+
+            bad_id_records = copy.deepcopy(records)
+            bad_id_records[0]["id"] = "wrong-id"
+            with self.assertRaisesRegex(PolicyError, "missing from active index"):
+                verify_batch03_candidate_reconciliation(repo, {"release_phase": "p0_archive", "historical_records": [], "records": bad_id_records}, require_candidates=True)
+
+            missing_records = copy.deepcopy(records[:-1])
+            with self.assertRaisesRegex(PolicyError, "missing from active index"):
+                verify_batch03_candidate_reconciliation(repo, {"release_phase": "p0_archive", "historical_records": [], "records": missing_records}, require_candidates=True)
 
 
 if __name__ == "__main__":

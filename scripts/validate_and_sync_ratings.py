@@ -141,15 +141,20 @@ FROZEN_SEAL_PATHS: frozenset[str] = REQUIRED_FROZEN_BASELINE_PATHS | frozenset({
     "reports/redcrag-series/batch-01-ratings/v21-verification-evidence.md",
     "reports/redcrag-series/batch-01-ratings/batch-01-audit-report.md",
     "reports/redcrag-series/batch-02-ratings/release-attestation.json",
+    "reports/redcrag-series/v3-phase31/release-attestation.json",
+    "reports/redcrag-series/v3-phase31/v3-phase31-live-seal-acceptance.md",
     ".agents/rules/redcrag-v1-release-locked.md",
     ".agents/rules/redcrag-v2-release-locked.md",
     ".agents/rules/redcrag-v2-batch02-release-locked.md",
+    ".agents/rules/redcrag-v3-phase31-release-locked.md",
     "interop/redcrag/ratings/index.json",
     "interop/redcrag/ratings/published-camo-inventory.json",
     "interop/redcrag/ratings/drift-events.jsonl",
 })
 FROZEN_SEAL_PREFIXES: tuple[str, ...] = (
+    "reports/redcrag-series/batch-01-ratings/",
     "reports/redcrag-series/batch-02-ratings/",
+    "reports/redcrag-series/v3-phase31/",
     "docs/reviews/",
 )
 FROZEN_SEAL_PATHS_LOWER: frozenset[str] = frozenset(p.lower() for p in FROZEN_SEAL_PATHS)
@@ -554,7 +559,9 @@ def _derive_signal_flags(ev: dict[str, Any] | None) -> dict[str, bool | int | No
     d2 = ev.get("d2_test") if isinstance(ev.get("d2_test"), dict) else {}
 
     dnt_supported: bool | None = None
-    if isinstance(so.get("dnt_env_refs"), int) and not isinstance(so.get("dnt_env_refs"), bool):
+    if isinstance(so.get("observed_dnt_ref_count"), int) and not isinstance(so.get("observed_dnt_ref_count"), bool):
+        dnt_supported = so["observed_dnt_ref_count"] > 0
+    elif isinstance(so.get("dnt_env_refs"), int) and not isinstance(so.get("dnt_env_refs"), bool):
         dnt_supported = so["dnt_env_refs"] > 0
     elif isinstance(so.get("observed_dnt_file_count"), int) and not isinstance(so.get("observed_dnt_file_count"), bool):
         dnt_supported = so["observed_dnt_file_count"] > 0
@@ -562,22 +569,30 @@ def _derive_signal_flags(ev: dict[str, Any] | None) -> dict[str, bool | int | No
     has_curl_pipe: bool | None = None
     unv_pipe = si.get("unverified_pipe_to_shell_scripts")
     obs_pipe = so.get("observed_curl_pipe_count")
+    obs_pipe_prod = so.get("observed_curl_pipe_product_count")
     if isinstance(unv_pipe, int) and not isinstance(unv_pipe, bool):
         has_curl_pipe = unv_pipe > 0
+    elif isinstance(obs_pipe_prod, int) and not isinstance(obs_pipe_prod, bool):
+        has_curl_pipe = obs_pipe_prod > 0
     elif isinstance(obs_pipe, int) and not isinstance(obs_pipe, bool):
         has_curl_pipe = obs_pipe > 0
 
+    cov = so.get("coverage_scope") if isinstance(so.get("coverage_scope"), dict) else {}
+    force_skip_unknown = (cov.get("test_skip_coverage") == "UNKNOWN") or (
+        "observed_skip_count" in so and so.get("observed_skip_count") is None
+    )
     skip_count: int | None = None
-    for cand in (
-        d2.get("skipped"),
-        so.get("observed_skip_count"),
-        so.get("observed_ts_skip_count"),
-    ):
-        if isinstance(cand, int) and not isinstance(cand, bool):
-            skip_count = cand
-            break
-    if skip_count is None and isinstance(so.get("static_skip_inventory"), list):
-        skip_count = len(so["static_skip_inventory"])
+    if not force_skip_unknown:
+        for cand in (
+            d2.get("skipped"),
+            so.get("observed_skip_count"),
+            so.get("observed_ts_skip_count"),
+        ):
+            if isinstance(cand, int) and not isinstance(cand, bool):
+                skip_count = cand
+                break
+        if skip_count is None and isinstance(so.get("static_skip_inventory"), list):
+            skip_count = len(so["static_skip_inventory"])
 
     return {
         "dnt_supported": dnt_supported,
@@ -616,6 +631,7 @@ def build_layered_derived_files(
     index_data: dict[str, Any],
     evidence_by_slug: dict[str, dict[str, Any]],
     expected_site_files: dict[str, bytes],
+    hist_ev_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically derive catalog-lite.json, modified.csv, and all.jsonl.gz from verified inputs."""
     records = index_data.get("records")
@@ -686,6 +702,9 @@ def build_layered_derived_files(
         line_obj = dict(rec)
         line_obj["record_depth"] = "current"
         line_obj["record_json_sha256"] = rec_file_sha
+        line_obj["dnt_supported"] = sig["dnt_supported"]
+        line_obj["has_curl_pipe"] = sig["has_curl_pipe"]
+        line_obj["skip_count"] = sig["skip_count"]
         jsonl_entries.append((0, slug, rid, line_obj))
 
     historical_index: dict[str, dict[str, Any]] = {}
@@ -727,10 +746,14 @@ def build_layered_derived_files(
             h_file_sha,
         ))
 
+        h_sig = _derive_signal_flags((hist_ev_by_id or {}).get(hid))
         h_line_obj = dict(hrec)
         h_line_obj["record_depth"] = "history"
         h_line_obj["record_json_sha256"] = h_file_sha
         h_line_obj["archive_meta"] = proj_meta
+        h_line_obj["dnt_supported"] = h_sig["dnt_supported"]
+        h_line_obj["has_curl_pipe"] = h_sig["has_curl_pipe"]
+        h_line_obj["skip_count"] = h_sig["skip_count"]
         jsonl_entries.append((1, hslug, hid, h_line_obj))
 
     catalog_obj = {
@@ -995,10 +1018,12 @@ def compute_site_deploy_manifest(
         "validate_and_sync_ratings.py",
         "check_freshness.py",
         "isolated_container_audit.py",
+        "batch_static_scanner.py",
         "go_test_ast_scan.go",
         "pid_observer.c",
         "run_batch01_container_audits.py",
         "test_isolated_container_audit.py",
+        "test_batch_static_scanner.py",
         "test_render_badge.py",
         "test_render_project_page.py",
         "test_validate_and_sync_ratings.py",
@@ -1051,6 +1076,16 @@ def required_review_artifact_paths(
         "docs/plans/2026-11-30-redcrag-v3-phase31-execution-spec.md",
         "docs/reviews/2026-11-30-redcrag-v3-phase31-budget-amendment-prebuild-r4.md",
     ]
+    repo_res = repo_root.resolve()
+    for p32_rel in (
+        "docs/plans/2026-11-30-redcrag-v3-phase32-scanner-and-batch03-plan.md",
+        "docs/reviews/2026-11-30-redcrag-v3-phase32-prebuild-r7.md",
+        "reports/redcrag-series/batch-03-ratings/batch-03-candidates.json",
+        "reports/redcrag-series/batch-03-ratings/prework-frozen-archive-sha256.json",
+        "reports/redcrag-series/batch-03-ratings/batch-03-audit-report.md",
+    ):
+        if _is_batch03_workspace(repo_root) or (repo_res / p32_rel).exists():
+            extra_rels.append(p32_rel)
     for rec in records:
         if rec.get("slug"):
             extra_rels.append(
@@ -1089,6 +1124,222 @@ def verify_frozen_baseline_snapshot(repo_root: Path) -> int:
         if got_sha != exp_sha:
             raise PolicyError(f"Frozen baseline mismatch for {rel}: {got_sha} != {exp_sha}")
     return len(snap_obj)
+
+
+PREWORK_ARCHIVE_REL = "reports/redcrag-series/batch-03-ratings/prework-frozen-archive-sha256.json"
+BATCH03_CANDIDATES_REL = "reports/redcrag-series/batch-03-ratings/batch-03-candidates.json"
+
+
+def _is_batch03_workspace(repo_root: Path) -> bool:
+    repo_res = repo_root.resolve()
+    return (
+        (repo_res / PREWORK_ARCHIVE_REL).exists()
+        or (repo_res / BATCH03_CANDIDATES_REL).exists()
+        or (repo_res / "docs/plans/2026-11-30-redcrag-v3-phase32-scanner-and-batch03-plan.md").exists()
+        or (repo_res / "reports/redcrag-series/v3-phase31/release-attestation.json").exists()
+    )
+
+
+def _walk_regular_files_rel(base_root: Path, rel_prefix: str) -> dict[str, bytes]:
+    target_dir = base_root / rel_prefix.rstrip("/")
+    out: dict[str, bytes] = {}
+    if not target_dir.exists() and not target_dir.is_symlink():
+        return out
+    st_root = os.lstat(target_dir)
+    if stat.S_ISLNK(st_root.st_mode) or not stat.S_ISDIR(st_root.st_mode):
+        raise PolicyError(f"Forbidden symlink or non-directory at protected archive prefix: {rel_prefix}")
+    for cur_dir, dirnames, filenames in os.walk(target_dir, followlinks=False):
+        dirnames.sort()
+        cur_p = Path(cur_dir)
+        for dn in dirnames:
+            dp = cur_p / dn
+            rel_d = dp.relative_to(base_root).as_posix()
+            st_d = os.lstat(dp)
+            if stat.S_ISLNK(st_d.st_mode) or not stat.S_ISDIR(st_d.st_mode):
+                raise PolicyError(f"Forbidden symlink or non-directory under protected archive prefix: {rel_d}")
+            if not any(dp.iterdir()):
+                raise PolicyError(f"Unexpected empty directory under protected archive prefix: {rel_d}")
+        for fn in sorted(filenames):
+            fp = cur_p / fn
+            rel = fp.relative_to(base_root).as_posix()
+            st_f = os.lstat(fp)
+            if stat.S_ISLNK(st_f.st_mode) or not stat.S_ISREG(st_f.st_mode):
+                raise PolicyError(f"Forbidden symlink or non-regular entry under protected archive prefix: {rel}")
+            out[rel] = read_bytes_dirfd_from_root(base_root, rel)
+    return out
+
+
+def verify_prework_frozen_archive_manifest(
+    repo_root: Path,
+    *,
+    index_data: dict[str, Any] | None = None,
+    expected_site_files: dict[str, bytes] | None = None,
+    expected_interop_files: dict[str, bytes] | None = None,
+    require_manifest: bool = False,
+) -> dict[str, int]:
+    """
+    Byte-level verification against prework-frozen-archive-sha256.json:
+    - 47 exact files under batch-01-ratings/, batch-02-ratings/, v3-phase31/ (0 add/del/mod)
+    - 213 pre-existing docs/reviews/* entries via path_sha256 -> file_sha256 (0 del/mod, append-only regex for new)
+    - 6 protected lock/plan files exact SHA-256
+    - 15 retained repos in index_data['records'] (0 moved to historical) + 30+30 Phase 3.1 dual-target bytes.
+    """
+    repo_res = repo_root.resolve()
+    manifest_p = repo_res / PREWORK_ARCHIVE_REL
+    if not manifest_p.exists():
+        if require_manifest or _is_batch03_workspace(repo_root):
+            raise PolicyError(f"Missing required pre-work frozen archive manifest: {PREWORK_ARCHIVE_REL}")
+        return {"skipped": 1}
+
+    pre = loads_strict_json(read_bytes_dirfd_from_root(repo_root, PREWORK_ARCHIVE_REL).decode("utf-8"), label=PREWORK_ARCHIVE_REL)
+    att_rel = str(pre.get("phase31_attestation_path") or "")
+    att_bytes = read_bytes_dirfd_from_root(repo_root, att_rel)
+    if sha256_hex(att_bytes) != pre.get("phase31_attestation_sha256"):
+        raise PolicyError(f"Prework phase31 attestation SHA mismatch for {att_rel}")
+    att_obj = loads_strict_json(att_bytes.decode("utf-8"), label=att_rel)
+
+    # 1) Exact prefixes (47 files: 0 add / 0 del / 0 mod)
+    exp_exact: dict[str, str] = dict(pre.get("protected_exact_files") or {})
+    seen_exact: dict[str, str] = {}
+    for pref in pre.get("protected_exact_prefixes") or []:
+        for rel, b in _walk_regular_files_rel(repo_res, pref).items():
+            seen_exact[rel] = sha256_hex(b)
+    if set(seen_exact.keys()) != set(exp_exact.keys()):
+        missing = sorted(set(exp_exact.keys()) - set(seen_exact.keys()))
+        extra = sorted(set(seen_exact.keys()) - set(exp_exact.keys()))
+        raise PolicyError(f"Protected exact archive set drift (missing={missing}, extra={extra})")
+    for rel, exp_sha in exp_exact.items():
+        if seen_exact[rel] != exp_sha:
+            raise PolicyError(f"Protected exact archive modified: {rel} ({seen_exact[rel]} != {exp_sha})")
+
+    # 2) Append-only docs/reviews/ (all 213 pre-existing entries intact + new receipts match regex)
+    rev_pref = str(pre.get("protected_append_only_prefix") or "docs/reviews/")
+    allowed_re = re.compile(str(pre.get("protected_append_only_allowed_new_regex") or r"^$"))
+    exp_rev_map: dict[str, str] = dict(pre.get("protected_append_only_path_sha256_map") or {})
+    exp_rev_count = int(pre.get("protected_append_only_count") or 0)
+    if len(exp_rev_map) != exp_rev_count:
+        raise PolicyError(f"Prework review count mismatch: {len(exp_rev_map)} != {exp_rev_count}")
+    seen_existing_rev: set[str] = set()
+    for rel, b in _walk_regular_files_rel(repo_res, rev_pref).items():
+        rel_sha = sha256_hex(rel.encode("utf-8"))
+        file_sha = sha256_hex(b)
+        if rel_sha in exp_rev_map:
+            if file_sha != exp_rev_map[rel_sha]:
+                raise PolicyError(f"Protected historical review modified: {rel}")
+            seen_existing_rev.add(rel_sha)
+        elif not allowed_re.fullmatch(rel):
+            raise PolicyError(f"Unexpected non-phase32 file added under {rev_pref}: {rel}")
+    if seen_existing_rev != set(exp_rev_map.keys()):
+        raise PolicyError(f"Protected historical review(s) deleted: {len(exp_rev_map) - len(seen_existing_rev)} missing")
+
+    # 3) Lock and master plan files (6 files)
+    exp_locks: dict[str, str] = dict(pre.get("protected_lock_and_plan_files") or {})
+    for rel, exp_sha in exp_locks.items():
+        got_sha = sha256_hex(read_bytes_dirfd_from_root(repo_root, rel))
+        if got_sha != exp_sha:
+            raise PolicyError(f"Protected lock/plan modified: {rel} ({got_sha} != {exp_sha})")
+
+    # 4) 15 retained repos in index_data + Phase 3.1 dual-target 30+30 bytes
+    ret = pre.get("retained_15_repos") or {}
+    ret_recs = {r["slug"]: r for r in (ret.get("records") or [])}
+    if index_data is not None:
+        cur_by_slug = {r.get("slug"): r for r in (index_data.get("records") or []) if isinstance(r, dict)}
+        for slug, exp_r in ret_recs.items():
+            cur = cur_by_slug.get(slug)
+            if cur is None:
+                raise PolicyError(f"Retained repo {slug!r} missing from active index.json['records']")
+            for k in ("id", "repo", "commit_sha", "canonical_record_sha256"):
+                if cur.get(k) != exp_r.get(k):
+                    raise PolicyError(f"Retained repo {slug!r} field {k} drifted: {cur.get(k)!r} != {exp_r.get(k)!r}")
+
+    att_site_files = (att_obj.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+    att_main_files = (att_obj.get("targets") or {}).get("github_main_repo", {}).get("files", {})
+    if expected_site_files is not None:
+        for tpath, exp_sha in (ret.get("gh_pages_site_files") or {}).items():
+            if att_site_files.get(tpath, {}).get("sha256") != exp_sha:
+                raise PolicyError(f"Retained attestation mismatch for gh_pages_site:{tpath}")
+            if tpath not in expected_site_files or sha256_hex(expected_site_files[tpath]) != exp_sha:
+                raise PolicyError(f"Retained gh_pages_site byte drift in {tpath}")
+    if expected_interop_files is not None:
+        for tpath, exp_sha in (ret.get("github_main_repo_files") or {}).items():
+            if att_main_files.get(tpath, {}).get("sha256") != exp_sha:
+                raise PolicyError(f"Retained attestation mismatch for github_main_repo:{tpath}")
+            if tpath not in expected_interop_files or sha256_hex(expected_interop_files[tpath]) != exp_sha:
+                raise PolicyError(f"Retained github_main_repo byte drift in {tpath}")
+
+    return {
+        "exact_files": len(exp_exact),
+        "review_files": exp_rev_count,
+        "lock_files": len(exp_locks),
+        "retained_repos": len(ret_recs),
+    }
+
+
+def verify_batch03_candidate_reconciliation(
+    repo_root: Path,
+    index_data: dict[str, Any],
+    *,
+    require_candidates: bool = False,
+) -> dict[str, int]:
+    """
+    Enforce exact 1-to-1 candidate reconciliation including `id` and exact
+    15 retained + 85 Batch 03 = 100 disjoint union in active index.json['records'].
+    """
+    repo_res = repo_root.resolve()
+    cand_p = repo_res / BATCH03_CANDIDATES_REL
+    pre_p = repo_res / PREWORK_ARCHIVE_REL
+    if not cand_p.exists():
+        if require_candidates or _is_batch03_workspace(repo_root):
+            raise PolicyError(f"Missing Batch 03 candidates manifest: {BATCH03_CANDIDATES_REL}")
+        return {"skipped": 1}
+
+    cand_doc = loads_strict_json(read_bytes_dirfd_from_root(repo_root, BATCH03_CANDIDATES_REL).decode("utf-8"), label=BATCH03_CANDIDATES_REL)
+    if index_data.get("release_phase") != "p0_archive":
+        raise PolicyError(f"Batch 03 index.json release_phase must be 'p0_archive', got {index_data.get('release_phase')!r}")
+    cands = cand_doc.get("candidates")
+    if not isinstance(cands, list) or len(cands) != 85:
+        raise PolicyError(f"batch-03-candidates.json must contain 85 candidates, got {len(cands) if isinstance(cands, list) else type(cands)}")
+
+    records = index_data.get("records") or []
+    cur_pairs = {(r.get("slug"), r.get("id")): r for r in records if isinstance(r, dict)}
+    if len(cur_pairs) != len(records):
+        raise PolicyError("Duplicate (slug, id) pair in active index.json['records']")
+
+    cand_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    for c in cands:
+        pair = (str(c.get("slug") or ""), str(c.get("id") or ""))
+        if pair in cand_by_pair:
+            raise PolicyError(f"Duplicate candidate (slug, id): {pair}")
+        cand_by_pair[pair] = c
+        rec = cur_pairs.get(pair)
+        if rec is None:
+            raise PolicyError(f"Batch 03 candidate {pair} missing from active index.json['records']")
+        for fk in ("id", "slug", "repo", "commit_sha", "evidence_relpath"):
+            if rec.get(fk) != c.get(fk):
+                raise PolicyError(f"[{pair[0]}] Batch 03 field {fk} mismatch: {rec.get(fk)!r} != {c.get(fk)!r}")
+        if rec.get("assessment_track") != "static_source_only":
+            raise PolicyError(f"[{pair[0]}] Batch 03 assessment_track must be 'static_source_only', got {rec.get('assessment_track')!r}")
+        if rec.get("rating_mode") != "scoped_unrated":
+            raise PolicyError(f"[{pair[0]}] Batch 03 rating_mode must be 'scoped_unrated', got {rec.get('rating_mode')!r}")
+        if rec.get("official_stars") is not None:
+            raise PolicyError(f"[{pair[0]}] Batch 03 official_stars must be None")
+        if rec.get("initial_monitoring_policy") != "p0_archive":
+            raise PolicyError(f"[{pair[0]}] Batch 03 initial_monitoring_policy must be 'p0_archive'")
+
+    if pre_p.exists():
+        if index_data.get("historical_records"):
+            raise PolicyError("Batch 03 must not rewrite or append historical_records")
+        pre = loads_strict_json(read_bytes_dirfd_from_root(repo_root, PREWORK_ARCHIVE_REL).decode("utf-8"), label=PREWORK_ARCHIVE_REL)
+        retained_pairs = {(str(r["slug"]), str(r["id"])) for r in (pre.get("retained_15_repos", {}).get("records") or [])}
+        if not retained_pairs.isdisjoint(cand_by_pair.keys()):
+            raise PolicyError(f"Retained 15 repos overlap with Batch 03 candidates: {retained_pairs & set(cand_by_pair.keys())}")
+        expected_union = retained_pairs | set(cand_by_pair.keys())
+        if set(cur_pairs.keys()) != expected_union:
+            missing = sorted(expected_union - set(cur_pairs.keys()))
+            extra = sorted(set(cur_pairs.keys()) - expected_union)
+            raise PolicyError(f"Active records must be exact 15+85 union (missing={missing}, extra={extra})")
+
+    return {"candidates_matched": len(cand_by_pair), "total_active": len(cur_pairs)}
 
 
 def author_conflicts_with_review_engine(author: str) -> bool:
@@ -1667,6 +1918,7 @@ def _validate_archive_record_group(
     live_att: dict[str, Any] | None,
     inv: dict[str, Any] | None,
     drill: bool,
+    verify_source_clones_dir: Path | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -1815,6 +2067,24 @@ def _validate_archive_record_group(
     except ValueError:
         default_ev_dir_rel = DEFAULT_EVIDENCE_DIR_REL
 
+    anchored_scanner_sha: str | None = None
+    anchored_go_ast_sha: str | None = None
+    if (repo_root.resolve() / "interop/redcrag/scripts/batch_static_scanner.py").exists():
+        anchored_scanner_sha = sha256_hex(read_bytes_dirfd_from_root(repo_root, "interop/redcrag/scripts/batch_static_scanner.py"))
+    if (repo_root.resolve() / "interop/redcrag/scripts/go_test_ast_scan.go").exists():
+        anchored_go_ast_sha = sha256_hex(read_bytes_dirfd_from_root(repo_root, "interop/redcrag/scripts/go_test_ast_scan.go"))
+    cand_by_slug: dict[str, dict[str, Any]] = {}
+    if (repo_root.resolve() / BATCH03_CANDIDATES_REL).exists():
+        cand_doc_lvlb = loads_strict_json(
+            read_bytes_dirfd_from_root(repo_root, BATCH03_CANDIDATES_REL).decode("utf-8"),
+            label=BATCH03_CANDIDATES_REL,
+        )
+        cand_by_slug = {
+            str(c["slug"]): c
+            for c in (cand_doc_lvlb.get("candidates") or [])
+            if isinstance(c, dict) and c.get("slug")
+        }
+
     def _verify_ev(rec: dict[str, Any], *, is_history: bool) -> dict[str, Any]:
         if rec.get("evidence_relpath") is not None:
             ev_rel_root = resolve_evidence_relpath(
@@ -1853,7 +2123,45 @@ def _validate_archive_record_group(
         validate_public_link_url(rec.get("repo_url"), label=f"{rec['id']}.repo_url")
         for idx_l, evl in enumerate(rec.get("evidence_links") or []):
             validate_public_link_url(evl.get("url") if isinstance(evl, dict) else None, label=f"{rec['id']}.evidence_links[{idx_l}]")
-        recomputed = evaluate_full_repo_evidence(raw_ev)
+        is_batch03 = ev_rel_root.startswith("reports/redcrag-series/batch-03-ratings/") and (
+            _is_batch03_workspace(repo_root)
+            or (repo_root.resolve() / BATCH03_CANDIDATES_REL).exists()
+            or isinstance(raw_ev.get("scanner_provenance"), dict)
+            or verify_source_clones_dir is not None
+            or (anchored_scanner_sha is not None and anchored_go_ast_sha is not None)
+        )
+        if is_batch03:
+            if anchored_scanner_sha is None or anchored_go_ast_sha is None:
+                raise PolicyError("Batch 03 provenance verification requires batch_static_scanner.py and go_test_ast_scan.go under repo_root")
+            recomputed = evaluate_full_repo_evidence(
+                raw_ev,
+                require_scanner_provenance=True,
+                expected_scanner_script_sha256=anchored_scanner_sha,
+                expected_go_ast_sha256=anchored_go_ast_sha,
+            )
+            if not recomputed.get("provenance_verified"):
+                raise PolicyError(f"[{rec['id']}] Level A provenance gate failed: {recomputed.get('provenance_errors')}")
+        else:
+            recomputed = evaluate_full_repo_evidence(raw_ev)
+        if is_batch03 and verify_source_clones_dir is not None and not is_history:
+            import batch_static_scanner as _bss
+            bare_dir = verify_source_clones_dir / f"{rec['slug']}.git"
+            cand_entry = cand_by_slug.get(rec["slug"])
+            cand_lic = str(cand_entry.get("github_spdx_license") or "UNKNOWN") if cand_entry else None
+            cand_lang = str(cand_entry.get("primary_language") or cand_entry.get("language") or "") if cand_entry else None
+            ok_b, errs_b = _bss.verify_provenance_against_git_commit(
+                raw_ev,
+                git_repo_dir=bare_dir,
+                expected_scanner_script_sha256=anchored_scanner_sha,
+                expected_go_ast_sha256=anchored_go_ast_sha,
+                github_spdx_license=cand_lic,
+                primary_language_hint=cand_lang,
+                evidence_relpath=ev_rel_root,
+            )
+            if not ok_b:
+                raise PolicyError(f"[{rec['id']}] Level B Git commit verification failed: {errs_b}")
+        if not is_history and release_phase == "p0_archive" and rec.get("rating_mode") != recomputed["rating_mode"]:
+            raise PolicyError(f"[{rec['slug']}] p0_archive rating_mode mismatch")
         rec_dims = rec.get("dimensions", {})
         for dkey in ("ship_truth", "claim_vs_code", "outbound_default", "secrets_and_install"):
             r_state = rec_dims.get(dkey, {}).get("state") or rec_dims.get(dkey, {}).get("status")
@@ -1879,8 +2187,6 @@ def _validate_archive_record_group(
         slug = rec["slug"]
         raw_ev = _verify_ev(rec, is_history=False)
         evidence_by_slug[slug] = raw_ev
-        if release_phase == "p0_archive" and rec.get("rating_mode") != evaluate_full_repo_evidence(raw_ev)["rating_mode"]:
-            raise PolicyError(f"[{slug}] p0_archive rating_mode mismatch")
 
         validate_record_policy_and_lifecycle(
             rec,
@@ -2079,6 +2385,7 @@ def validate_and_sync(
     do_check: bool = False,
     attestation_out: Path | None = None,
     lock_rule_out: Path | None = None,
+    verify_source_clones_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run Stage 1 (pre-review) or Stage 2 (post-review) validation and dual-target atomic sync."""
     if stage not in {"pre-review", "post-review"}:
@@ -2130,6 +2437,14 @@ def validate_and_sync(
         live_att=live_att,
         inv=inv,
         drill=drill,
+        verify_source_clones_dir=verify_source_clones_dir,
+    )
+    verify_batch03_candidate_reconciliation(repo_root, index_data)
+    verify_prework_frozen_archive_manifest(
+        repo_root,
+        index_data=index_data,
+        expected_site_files=expected_site_files,
+        expected_interop_files=expected_interop_files,
     )
     records = index_data["records"]
     hist_list = index_data["historical_records"]
@@ -2139,6 +2454,7 @@ def validate_and_sync(
         index_data=index_data,
         evidence_by_slug=evidence_by_slug,
         expected_site_files=expected_site_files,
+        hist_ev_by_id=hist_ev_by_id,
     )
     attach_derived_files(expected_site_files, expected_interop_files, derived)
 
@@ -2397,6 +2713,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--attestation-out", type=Path, default=None)
     parser.add_argument("--lock-rule-out", type=Path, default=None)
+    parser.add_argument("--verify-source-clones-dir", type=Path, default=None)
     args = parser.parse_args(argv)
 
     res = validate_and_sync(
@@ -2412,6 +2729,7 @@ def main(argv: list[str] | None = None) -> int:
         do_check=args.check,
         attestation_out=args.attestation_out,
         lock_rule_out=args.lock_rule_out,
+        verify_source_clones_dir=args.verify_source_clones_dir,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0

@@ -1,0 +1,90 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/btop.svg",
+  "canonical_record_sha256": "d15911a6d75d70897aeb8ad72713e879ec3df9aba027e3ada3ba95387b9d698f",
+  "category": "C2 Terminal CLIs",
+  "commit_sha": "dff655f59e11bd0a571df43ca9128a96466c35bf",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 Apache-2.0；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 0 处，敏感凭证读取线索 0 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 C++（跳测 0 / CI 放行 0），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "cli",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "GOOD"
+    }
+  },
+  "evidence_bundle_sha256": "47701d71c35fb3c217559f788eac93f3c5e3e34f4cf2292e4e29c1edfd1e7880",
+  "evidence_links": [
+    {
+      "label": "LICENSE (第 2 到 3 行)",
+      "url": "https://github.com/aristocratos/btop/blob/dff655f59e11bd0a571df43ca9128a96466c35bf/LICENSE#L2-L3"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/btop.json",
+  "fair_note": "基于提交 dff655f59e11 执行只读源码静态扫描（未启动容器实跑）；许可：Apache-2.0；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "btop 静态扫描：跳测 0 处，产品遥测 0 处（未跑沙箱）。",
+  "id": "btop-dff655f",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 仅保留只读锁定版本源码核查\ngit clone --depth 1 https://github.com/aristocratos/btop",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 5,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "aristocratos/btop",
+  "repo_url": "https://github.com/aristocratos/btop",
+  "short_sha": "dff655f",
+  "slug": "btop",
+  "stars_snapshot": 35596,
+  "tested_commit_sha": "dff655f59e11bd0a571df43ca9128a96466c35bf",
+  "tested_month": "2026-11"
+}

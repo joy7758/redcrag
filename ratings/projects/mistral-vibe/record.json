@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/mistral-vibe.svg",
+  "canonical_record_sha256": "ea77925a5aef0ceae4c21600443e6a56ca4afc5e19602dcbeeb3d99d219acdce",
+  "category": "C1 AI Coding Agents",
+  "commit_sha": "fb7511a791f80516a57b06525707215b6a00ebd1",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 Apache-2.0；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 46 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 1 处，敏感凭证读取线索 4 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 Python（跳测 196 / CI 放行 2），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    }
+  },
+  "evidence_bundle_sha256": "9f7d8f55d59c6127cf59ed2a5a10c96fc587b5f8f6c6ee7ceea4c2d0d5e0fefe",
+  "evidence_links": [
+    {
+      "label": ".github/workflows/issue-labeler.yml (第 21 到 21 行)",
+      "url": "https://github.com/mistralai/mistral-vibe/blob/fb7511a791f80516a57b06525707215b6a00ebd1/.github/workflows/issue-labeler.yml#L21-L21"
+    },
+    {
+      "label": ".github/workflows/issue-labeler.yml (第 28 到 28 行)",
+      "url": "https://github.com/mistralai/mistral-vibe/blob/fb7511a791f80516a57b06525707215b6a00ebd1/.github/workflows/issue-labeler.yml#L28-L28"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/mistral-vibe.json",
+  "fair_note": "基于提交 fb7511a791f8 执行只读源码静态扫描（未启动容器实跑）；许可：Apache-2.0；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "mistral-vibe 静态扫描：跳测 196 处，产品遥测 46 处（未跑沙箱）。",
+  "id": "mistral-vibe-fb7511a",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 仅保留只读锁定版本源码核查\ngit clone --depth 1 https://github.com/mistralai/mistral-vibe",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 2,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "mistralai/mistral-vibe",
+  "repo_url": "https://github.com/mistralai/mistral-vibe",
+  "short_sha": "fb7511a",
+  "slug": "mistral-vibe",
+  "stars_snapshot": 5540,
+  "tested_commit_sha": "fb7511a791f80516a57b06525707215b6a00ebd1",
+  "tested_month": "2026-11"
+}

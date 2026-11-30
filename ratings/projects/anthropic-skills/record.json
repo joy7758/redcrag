@@ -1,0 +1,90 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/anthropic-skills.svg",
+  "canonical_record_sha256": "0562cb0eec7bec51b636793e148920b699e50185b52f0380b326e9f0ec0634df",
+  "category": "C5 Agent Skills",
+  "commit_sha": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 UNKNOWN；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 0 处，敏感凭证读取线索 0 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "覆盖边界为 UNKNOWN（unsupported_stack）；仅静态只读扫描，未运行真机沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "skill",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    }
+  },
+  "evidence_bundle_sha256": "00ce64545633aa7968f3ebdaf7731304f59230875c2a2226f1ee5ac6694964c8",
+  "evidence_links": [
+    {
+      "label": ".claude-plugin/marketplace.json (第 1 到 1 行)",
+      "url": "https://github.com/anthropics/skills/blob/e4bb5d960d87126ff3b3a8af1a104b7db67560ba/.claude-plugin/marketplace.json#L1-L1"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/anthropic-skills.json",
+  "fair_note": "基于提交 e4bb5d960d87 执行只读源码静态扫描（未启动容器实跑）；许可：UNKNOWN；覆盖状态：UNKNOWN。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "anthropic-skills 完成静态源码档案核查（部分栈为 UNKNOWN，未跑沙箱）。",
+  "id": "anthropic-skills-e4bb5d9",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "UNKNOWN",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 仅保留只读锁定版本源码核查\ngit clone --depth 1 https://github.com/anthropics/skills",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "anthropics/skills",
+  "repo_url": "https://github.com/anthropics/skills",
+  "short_sha": "e4bb5d9",
+  "slug": "anthropic-skills",
+  "stars_snapshot": 202653,
+  "tested_commit_sha": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+  "tested_month": "2026-11"
+}

@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/gitleaks.svg",
+  "canonical_record_sha256": "88b321028f0848b4ec39159e072817044088dfa95c9f7c8f3555f6fea9a9580c",
+  "category": "C2 Terminal CLIs",
+  "commit_sha": "5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 MIT；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 6 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 0 处，敏感凭证读取线索 0 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 Go（跳测 2 / CI 放行 0），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "cli",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    }
+  },
+  "evidence_bundle_sha256": "25b1de3b2e77f086009eaf1808e81d0d526870654381451a31e2434361900857",
+  "evidence_links": [
+    {
+      "label": "LICENSE (第 1 到 2 行)",
+      "url": "https://github.com/gitleaks/gitleaks/blob/5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c/LICENSE#L1-L2"
+    },
+    {
+      "label": "cmd/generate/config/rules/sentry.go (第 16 到 16 行)",
+      "url": "https://github.com/gitleaks/gitleaks/blob/5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c/cmd/generate/config/rules/sentry.go#L16-L16"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/gitleaks.json",
+  "fair_note": "基于提交 5f6ec56cfa6f 执行只读源码静态扫描（未启动容器实跑）；许可：MIT；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "gitleaks 静态扫描：跳测 2 处，产品遥测 6 处（未跑沙箱）。",
+  "id": "gitleaks-5f6ec56",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "MIT",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 仅保留只读锁定版本源码核查\ngit clone --depth 1 https://github.com/gitleaks/gitleaks",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 2,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "gitleaks/gitleaks",
+  "repo_url": "https://github.com/gitleaks/gitleaks",
+  "short_sha": "5f6ec56",
+  "slug": "gitleaks",
+  "stars_snapshot": 31446,
+  "tested_commit_sha": "5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c",
+  "tested_month": "2026-11"
+}

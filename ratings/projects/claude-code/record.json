@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/claude-code.svg",
+  "canonical_record_sha256": "a7c81773d0f33bf5c43a9c3110c6ff28596ced124570aba20716c10bdb460f9c",
+  "category": "C1 AI Coding Agents",
+  "commit_sha": "bb943d7bd0ac586da95b1ad9ae8765d5bedd2555",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 UNKNOWN；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 2 处（DNT 读取 2 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 1 处，敏感凭证读取线索 0 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 TypeScript（跳测 0 / CI 放行 0），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "GOOD"
+    }
+  },
+  "evidence_bundle_sha256": "2ab0be46641a1282b8b752d04a232555686006720c33171190a1623111bf64e9",
+  "evidence_links": [
+    {
+      "label": "README.md (第 23 到 23 行)",
+      "url": "https://github.com/anthropics/claude-code/blob/bb943d7bd0ac586da95b1ad9ae8765d5bedd2555/README.md#L23-L23"
+    },
+    {
+      "label": "feed.xml (第 1595 到 1595 行)",
+      "url": "https://github.com/anthropics/claude-code/blob/bb943d7bd0ac586da95b1ad9ae8765d5bedd2555/feed.xml#L1595-L1595"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/claude-code.json",
+  "fair_note": "基于提交 bb943d7bd0ac 执行只读源码静态扫描（未启动容器实跑）；许可：UNKNOWN；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "claude-code 静态扫描：跳测 0 处，产品遥测 2 处（未跑沙箱）。",
+  "id": "claude-code-bb943d7",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "UNKNOWN",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 支持通过环境变量关闭默认外联\nexport DISABLE_TELEMETRY=1",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "anthropics/claude-code",
+  "repo_url": "https://github.com/anthropics/claude-code",
+  "short_sha": "bb943d7",
+  "slug": "claude-code",
+  "stars_snapshot": 157602,
+  "tested_commit_sha": "bb943d7bd0ac586da95b1ad9ae8765d5bedd2555",
+  "tested_month": "2026-11"
+}

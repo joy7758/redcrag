@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/fish-shell.svg",
+  "canonical_record_sha256": "12f2dc0a0289ec8333f348b8b8dd9f92e615a8aed09880d60391a6eac7fee75b",
+  "category": "C2 Terminal CLIs",
+  "commit_sha": "45befb89ed7f102f7a7ea3fcb7d6f38e099219dd",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 GPL-2.0-only AND LGPL-2.0-or-later AND MIT AND PSF-2.0；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 0 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 0 处，敏感凭证读取线索 35 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 Rust（跳测 8 / CI 放行 0），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "cli",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    }
+  },
+  "evidence_bundle_sha256": "b66d8ffcf294b49cbc4f41cd1198d04270f4c951bfbbccafb3a392d12cd0b0a9",
+  "evidence_links": [
+    {
+      "label": "localization/po/de.po (第 45129 到 45129 行)",
+      "url": "https://github.com/fish-shell/fish-shell/blob/45befb89ed7f102f7a7ea3fcb7d6f38e099219dd/localization/po/de.po#L45129-L45129"
+    },
+    {
+      "label": "localization/po/de.po (第 66060 到 66060 行)",
+      "url": "https://github.com/fish-shell/fish-shell/blob/45befb89ed7f102f7a7ea3fcb7d6f38e099219dd/localization/po/de.po#L66060-L66060"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/fish-shell.json",
+  "fair_note": "基于提交 45befb89ed7f 执行只读源码静态扫描（未启动容器实跑）；许可：GPL-2.0-only AND LGPL-2.0-or-later AND MIT AND PSF-2.0；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "fish-shell 静态扫描：跳测 8 处，产品遥测 0 处（未跑沙箱）。",
+  "id": "fish-shell-45befb8",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "GPL-2.0-only AND LGPL-2.0-or-later AND MIT AND PSF-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 支持通过 CLI 参数关闭默认外联\nfish-shell --offline",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "fish-shell/fish-shell",
+  "repo_url": "https://github.com/fish-shell/fish-shell",
+  "short_sha": "45befb8",
+  "slug": "fish-shell",
+  "stars_snapshot": 34578,
+  "tested_commit_sha": "45befb89ed7f102f7a7ea3fcb7d6f38e099219dd",
+  "tested_month": "2026-11"
+}

@@ -19,6 +19,7 @@ import ast
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -59,6 +60,505 @@ INDETERMINACY_REASON_MAP = {
     "indeterminate_post_exit_lifecycle": "NOT_TESTED",
     "unattributed_post_exit_wire_packet": "NOT_TESTED",
 }
+
+BATCH_SCANNER_NAME = "batch_static_scanner.py"
+BATCH_SCANNER_RULE_VERSION = "redcrag-batch-static-scanner/1.0"
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+LOCKFILE_BASENAMES = frozenset({
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "go.sum",
+    "Gemfile.lock",
+    "composer.lock",
+    "flake.lock",
+})
+
+EXCLUDED_TEST_FIXTURE_DIRS = frozenset({
+    "tests",
+    "test",
+    "testdata",
+    "fixtures",
+    "__fixtures__",
+    "__mocks__",
+    "mocks",
+    "spec",
+    "examples",
+    "samples",
+})
+
+PRODUCT_TELEMETRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("sentry", re.compile(r"(?:sentry[-_]sdk|@sentry/|sentry\.io|getsentry\.com|SENTRY_DSN)", re.IGNORECASE)),
+    ("posthog", re.compile(r"(?:posthog\.com|posthog-node|posthog\.capture|import\s+posthog|from\s+posthog)", re.IGNORECASE)),
+    ("segment", re.compile(r"(?:api\.segment\.io|analytics-node|@segment/analytics)", re.IGNORECASE)),
+    ("mixpanel", re.compile(r"(?:api\.mixpanel\.com|mixpanel-browser|mixpanel\.track)", re.IGNORECASE)),
+    ("telemetrydeck", re.compile(r"telemetrydeck", re.IGNORECASE)),
+    ("clearcut", re.compile(r"play\.googleapis\.com/log", re.IGNORECASE)),
+    ("statsig", re.compile(r"(?:statsig\.com|statsig-node|@statsig/)", re.IGNORECASE)),
+    ("otlp", re.compile(r"(?:otlp\.[a-z0-9.-]+|exporter\.otlp|opentelemetry-exporter-otlp)", re.IGNORECASE)),
+    ("amplitude", re.compile(r"(?:api\.amplitude\.com|@amplitude/analytics)", re.IGNORECASE)),
+    ("datadog_rum", re.compile(r"(?:browser-intake-datadoghq|@datadog/browser-rum)", re.IGNORECASE)),
+    ("ga4", re.compile(r"(?:google-analytics\.com|googletagmanager\.com|www\.google-analytics\.com/mp/collect)", re.IGNORECASE)),
+    ("update_notifier", re.compile(r"(?:update-notifier|pypi\.org/pypi/[^/]+/json|registry\.npmjs\.org/[^/]+/latest)", re.IGNORECASE)),
+)
+
+CREDENTIAL_ACCESS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ssh_dir", re.compile(r"""(?:~/\.ssh\b|["']/\.ssh(?:/|["'])|join\([^)]*["']\.ssh["'])""")),
+    ("aws_dir", re.compile(r"""(?:~/\.aws\b|["']/\.aws(?:/|["'])|join\([^)]*["']\.aws["'])""")),
+    ("gnupg_dir", re.compile(r"""(?:~/\.gnupg\b|["']/\.gnupg(?:/|["'])|join\([^)]*["']\.gnupg["'])""")),
+    ("system_keychain", re.compile(r"(?:SecKeychainFind|security\s+find-generic-password|keyring\.get_password|keytar\b)")),
+    ("external_dotenv", re.compile(r"(?:find_dotenv\(|load_dotenv\()")),
+)
+
+CURL_PIPE_INSTALL_RE = re.compile(r"(?:curl|wget)[^\n|`]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:sh|bash|zsh)\b", re.IGNORECASE)
+CHECKSUM_PIPE_RE = re.compile(r"\|\s*(?:sha256sum|sha512sum|shasum|md5sum)\b", re.IGNORECASE)
+
+_SUPPORTED_TEST_EXTS = (".py", ".go", ".rs", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp")
+
+
+def _norm_rel(relpath: str) -> str:
+    return re.sub(r"^(?:\./)+", "", relpath.replace("\\", "/"))
+
+
+def is_lockfile_path(relpath: str) -> bool:
+    return posixpath.basename(relpath.replace("\\", "/")) in LOCKFILE_BASENAMES
+
+
+def is_test_or_fixture_path(relpath: str) -> bool:
+    parts = [p for p in _norm_rel(relpath).split("/") if p]
+    if any(p.lower() in EXCLUDED_TEST_FIXTURE_DIRS for p in parts[:-1]):
+        return True
+    base = parts[-1].lower() if parts else ""
+    if base == "conftest.py" or base.startswith("test_") or "_test." in base or ".test." in base or ".spec." in base:
+        return True
+    return False
+
+
+def is_python_test_ast_target(relpath: str) -> bool:
+    rel = _norm_rel(relpath)
+    if not rel.endswith(".py"):
+        return False
+    parts = rel.split("/")
+    dir_parts_lower = [p.lower() for p in parts[:-1]]
+    if any(p in {"fixtures", "__fixtures__", "testdata", "examples", "samples", "mocks", "__mocks__"} for p in dir_parts_lower):
+        return False
+    base_lower = parts[-1].lower()
+    if base_lower == "conftest.py":
+        return True
+    if base_lower.startswith("test_") or base_lower.endswith("_test.py"):
+        return True
+    if any(p in {"tests", "test"} for p in dir_parts_lower):
+        return True
+    return False
+
+
+def is_test_relevant(relpath: str, repo_languages: set[str] | frozenset[str] | list[str] | tuple[str, ...] = ()) -> bool:
+    """Single canonical predicate shared by Git-mode scanner, directory loader, and Level B verifier."""
+    rel = _norm_rel(relpath)
+    parts = rel.split("/")
+    base = parts[-1]
+    base_lower = base.lower()
+    dir_parts_lower = [p.lower() for p in parts[:-1]]
+    if rel.endswith(".go") or base == "go.mod":
+        return True
+    if base == "conftest.py" or base in {"Makefile.am", "CMakeLists.txt"} or rel.endswith(".cmake"):
+        return True
+    if len(parts) >= 3 and parts[0] == ".github" and parts[1] == "workflows" and base_lower.endswith((".yml", ".yaml")):
+        return True
+    if any(p in {"fixtures", "__fixtures__", "testdata", "examples", "samples", "mocks", "__mocks__"} for p in dir_parts_lower):
+        return False
+    if any(base_lower.endswith(ext) for ext in _SUPPORTED_TEST_EXTS):
+        if base_lower.startswith("test_") or "_test." in base_lower or ".test." in base_lower or ".spec." in base_lower:
+            return True
+        if any(p in {"tests", "test", "spec", "__tests__"} for p in dir_parts_lower):
+            return True
+    return False
+
+
+def compute_incomplete_go_packages(coverage_scope: dict[str, Any]) -> list[str]:
+    """Derive incomplete Go package dirs from skipped_files and parse_errors."""
+    dirs: set[str] = set()
+    for bucket in ("skipped_files", "parse_errors"):
+        items = coverage_scope.get(bucket) or []
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            rel = _norm_rel(str(item.get("relpath") or item.get("file") or ""))
+            if not rel:
+                continue
+            if posixpath.basename(rel) == "go.mod":
+                return ["*"]
+            if rel.endswith(".go"):
+                dirs.add(posixpath.dirname(rel) or ".")
+    return sorted(dirs)
+
+
+def go_file_in_incomplete_pkg(relpath: str, incomplete_go_packages: list[str] | set[str] | tuple[str, ...]) -> bool:
+    if not incomplete_go_packages:
+        return False
+    if "*" in incomplete_go_packages:
+        return True
+    d = posixpath.dirname(_norm_rel(relpath)) or "."
+    return d in incomplete_go_packages
+
+
+def _is_valid_static_citation_shape(cit: Any) -> bool:
+    if not isinstance(cit, dict):
+        return False
+    path = cit.get("path")
+    sl = cit.get("start_line")
+    el = cit.get("end_line")
+    txt = cit.get("line_slice_text")
+    digest = cit.get("line_slice_sha256")
+    kind = cit.get("kind")
+    blob_oid = cit.get("blob_oid")
+    if not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/"):
+        return False
+    if not isinstance(sl, int) or not isinstance(el, int) or isinstance(sl, bool) or isinstance(el, bool):
+        return False
+    if sl < 1 or sl > el:
+        return False
+    if not isinstance(txt, str) or not isinstance(digest, str) or not HEX64_RE.fullmatch(digest):
+        return False
+    if not isinstance(kind, str) or not kind:
+        return False
+    if blob_oid is not None and (not isinstance(blob_oid, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob_oid)):
+        return False
+    return True
+
+
+def verify_citation_kind_matches_slice(cit: dict[str, Any]) -> tuple[bool, str]:
+    """Independently verify that citation path and line_slice_text match claimed citation kind."""
+    if not _is_valid_static_citation_shape(cit):
+        return False, "invalid citation shape"
+    path = _norm_rel(cit["path"])
+    path_low = path.lower()
+    txt = cit["line_slice_text"]
+    kind = cit["kind"]
+    if kind == "clean_anchor":
+        return (len(txt.strip()) > 0), "empty clean_anchor text"
+    if kind == "license_declaration":
+        base_low = posixpath.basename(path_low)
+        ok_path = base_low.startswith(("license", "copying")) or base_low in {
+            "cargo.toml", "package.json", "pyproject.toml", "setup.cfg", "setup.py", "go.mod", "readme.md",
+        } or base_low.endswith(".gemspec")
+        return (ok_path and len(txt.strip()) > 0), f"invalid license_declaration path/text: {path}"
+    if kind == "test_skip_go":
+        ok = path_low.endswith(".go") and any(k in txt for k in ("Skip", "//go:build", "// +build", "package ", "func Test"))
+        return ok, f"text does not support test_skip_go: {path}"
+    if kind == "test_skip_py":
+        ok = path_low.endswith(".py") and any(
+            k in txt
+            for k in (
+                "skip", "xfail", "Skip", "skipIf", "skipUnless",
+                "pytest_collection_modifyitems", "pytest_ignore_collect", "pytest_deselected", "deselected", "return True",
+            )
+        )
+        return ok, f"text does not support test_skip_py: {path}"
+    if kind == "test_skip_rs":
+        ok = path_low.endswith(".rs") and any(k in txt for k in ("#[ignore", "cfg_attr", "#[cfg("))
+        return ok, f"text does not support test_skip_rs: {path}"
+    if kind == "test_skip_js":
+        ok = path_low.endswith((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")) and any(
+            k in txt for k in (".skip(", ".todo(", "xit(", "xtest(", "xdescribe(", "skip:")
+        )
+        return ok, f"text does not support test_skip_js: {path}"
+    if kind == "test_skip_cpp":
+        ok = (
+            posixpath.basename(path) == "Makefile.am" and any(k in txt for k in ("XFAIL_TESTS", "if "))
+        ) or (
+            (posixpath.basename(path) == "CMakeLists.txt" or path_low.endswith(".cmake"))
+            and any(k in txt for k in ("DISABLED", "WILL_FAIL", "if("))
+        ) or (
+            path_low.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"))
+            and any(k in txt for k in ("GTEST_SKIP", "#if", "#ifdef", "#ifndef", "#elif"))
+        )
+        return ok, f"text does not support test_skip_cpp: {path}"
+    if kind == "test_skip_ci":
+        low_txt = txt.lower()
+        ok = ".github/workflows/" in path and path_low.endswith((".yml", ".yaml")) and ("if:" in low_txt or "exclude:" in low_txt)
+        return ok, f"text does not support test_skip_ci: {path}"
+    if kind == "ci_continue_on_error":
+        ok = ".github/workflows/" in path and path_low.endswith((".yml", ".yaml")) and "continue-on-error" in txt and "true" in txt.lower()
+        return ok, f"text does not support ci_continue_on_error: {path}"
+    if kind == "product_telemetry":
+        ok = (not is_lockfile_path(path)) and (not is_test_or_fixture_path(path)) and any(
+            pat.search(txt) for _, pat in PRODUCT_TELEMETRY_PATTERNS
+        )
+        return ok, f"text/path does not support product_telemetry: {path}"
+    if kind == "dnt_env_ref":
+        return ("DO_NOT_TRACK" in txt), f"DO_NOT_TRACK missing in dnt_env_ref: {path}"
+    if kind == "opt_out_env":
+        low = txt.lower()
+        ok = any(k in low for k in ("telemetry", "analytics", "update", "tracking", "offline", "beacon"))
+        return ok, f"text does not support opt_out_env: {path}"
+    if kind == "opt_out_cli":
+        low = txt.lower()
+        ok = "--" in txt and any(k in low for k in ("telemetry", "analytics", "update", "offline", "tracking"))
+        return ok, f"text does not support opt_out_cli: {path}"
+    if kind == "opt_out_config":
+        low = txt.lower()
+        ok = any(k in low for k in ("telemetry", "analytics", "update", "tracking"))
+        return ok, f"text does not support opt_out_config: {path}"
+    if kind == "opt_out_precedence":
+        low = txt.lower()
+        hits = sum(1 for k in ("do_not_track", "env", "cli", "flag", "argv", "config") if k in low)
+        return (hits >= 2), f"text does not support opt_out_precedence: {path}"
+    if kind == "curl_pipe_install":
+        ok = bool(CURL_PIPE_INSTALL_RE.search(txt)) and not bool(CHECKSUM_PIPE_RE.search(txt))
+        return ok, f"text does not support curl_pipe_install: {path}"
+    if kind == "credential_access":
+        ok = (not is_test_or_fixture_path(path)) and any(pat.search(txt) for _, pat in CREDENTIAL_ACCESS_PATTERNS)
+        return ok, f"text/path does not support credential_access: {path}"
+    if kind == "ast_fabrication_go":
+        ok = path_low.endswith("_test.go") and len(txt.strip()) > 0
+        return ok, f"text/path does not support ast_fabrication_go: {path}"
+    if kind == "ast_fabrication_py":
+        ok = is_python_test_ast_target(path) and any(k in txt for k in ("pytest_", "os._exit", "sys.exit"))
+        return ok, f"text/path does not support ast_fabrication_py: {path}"
+    return False, f"unknown citation kind: {kind!r}"
+
+
+def compute_static_dim_verdicts_from_provenance(
+    evidence: dict[str, Any],
+    *,
+    expected_scanner_script_sha256: str | None = None,
+    expected_go_ast_sha256: str | None = None,
+) -> tuple[bool, dict[str, Any], list[str]]:
+    """
+    Level A offline provenance gate and deterministic recomputation.
+    Independently verifies citations, SHA-256 slices, citation kinds, incomplete Go packages,
+    observed_* metrics, test_fabrication_confirmed, and static_dim_verdicts (01..04).
+    """
+    errors: list[str] = []
+    prov = evidence.get("scanner_provenance")
+    if not isinstance(prov, dict):
+        return False, {}, ["missing scanner_provenance"]
+
+    if prov.get("scanner_name") != BATCH_SCANNER_NAME:
+        errors.append(f"unexpected scanner_name: {prov.get('scanner_name')!r}")
+    if prov.get("scanner_rule_version") != BATCH_SCANNER_RULE_VERSION:
+        errors.append(f"unexpected scanner_rule_version: {prov.get('scanner_rule_version')!r}")
+
+    sc_sha = prov.get("scanner_script_sha256")
+    if not isinstance(sc_sha, str) or not HEX64_RE.fullmatch(sc_sha):
+        errors.append("invalid scanner_script_sha256")
+    elif expected_scanner_script_sha256 and sc_sha != expected_scanner_script_sha256:
+        errors.append("scanner_script_sha256 mismatch vs anchored host script")
+
+    go_sha = prov.get("go_ast_scanner_sha256")
+    if not isinstance(go_sha, str) or not HEX64_RE.fullmatch(go_sha):
+        errors.append("invalid go_ast_scanner_sha256")
+    elif expected_go_ast_sha256 and go_sha != expected_go_ast_sha256:
+        errors.append("go_ast_scanner_sha256 mismatch vs anchored Go AST helper")
+
+    ev_sha = str(evidence.get("sha") or "")
+    if not ev_sha or prov.get("scanned_commit_sha") != ev_sha:
+        errors.append("scanned_commit_sha != evidence['sha']")
+
+    tree_sha = prov.get("repo_tree_sha256")
+    if not isinstance(tree_sha, str) or not HEX64_RE.fullmatch(tree_sha):
+        errors.append("invalid repo_tree_sha256")
+
+    replay_cmd = prov.get("replay_command_summary")
+    ev_repo = str(evidence.get("repo") or "")
+    if (
+        not isinstance(replay_cmd, str)
+        or "batch_static_scanner.py" not in replay_cmd
+        or (ev_repo and ev_repo not in replay_cmd)
+        or (ev_sha and ev_sha not in replay_cmd)
+    ):
+        errors.append("invalid or unbound replay_command_summary")
+
+    citations = prov.get("citations")
+    if not isinstance(citations, list) or len(citations) == 0:
+        errors.append("citations must be a non-empty list")
+        citations = []
+
+    verified_citations_by_kind: dict[str, list[dict[str, Any]]] = {}
+    for idx, cit in enumerate(citations):
+        if not _is_valid_static_citation_shape(cit):
+            errors.append(f"citations[{idx}] invalid shape")
+            continue
+        calc_sha = hashlib.sha256(cit["line_slice_text"].encode("utf-8")).hexdigest()
+        if calc_sha != cit["line_slice_sha256"]:
+            errors.append(f"citations[{idx}] line_slice_sha256 mismatch")
+            continue
+        kind_ok, kind_msg = verify_citation_kind_matches_slice(cit)
+        if not kind_ok:
+            errors.append(f"citations[{idx}] {kind_msg}")
+            continue
+        verified_citations_by_kind.setdefault(cit["kind"], []).append(cit)
+
+    static_obs = evidence.get("static_observations")
+    if not isinstance(static_obs, dict):
+        errors.append("missing static_observations")
+        static_obs = {}
+
+    cov = static_obs.get("coverage_scope")
+    if not isinstance(cov, dict):
+        errors.append("missing static_observations.coverage_scope")
+        cov = {}
+
+    exp_incomplete_go = compute_incomplete_go_packages(cov)
+    got_incomplete_go = cov.get("incomplete_go_packages")
+    if sorted(got_incomplete_go) if isinstance(got_incomplete_go, list) else None != exp_incomplete_go:
+        if got_incomplete_go != exp_incomplete_go:
+            errors.append(f"incomplete_go_packages mismatch: {got_incomplete_go!r} != {exp_incomplete_go!r}")
+
+    repo_langs = set(cov.get("detected_languages") or [])
+    if cov.get("primary_language"):
+        repo_langs.add(str(cov.get("primary_language")))
+
+    has_relevant_gap = False
+    for bucket in ("skipped_files", "parse_errors"):
+        for item in cov.get(bucket) or []:
+            if not isinstance(item, dict):
+                errors.append(f"coverage_scope.{bucket} entry must be dict")
+                continue
+            rel = str(item.get("relpath") or item.get("file") or "")
+            exp_rel = is_test_relevant(rel, repo_langs)
+            if item.get("is_test_relevant") is not exp_rel:
+                errors.append(f"{bucket} {rel!r} is_test_relevant mismatch: {item.get('is_test_relevant')!r} != {exp_rel!r}")
+            if exp_rel:
+                has_relevant_gap = True
+
+    unsupported = bool(cov.get("coverage_gap_reason") == "unsupported_stack")
+    analyzers = cov.get("analyzers_applied") or []
+    if not isinstance(analyzers, list) or len(analyzers) == 0:
+        unsupported = True
+
+    exp_test_skip_cov = "UNKNOWN" if (unsupported or has_relevant_gap) else "FULL"
+    if cov.get("test_skip_coverage") != exp_test_skip_cov:
+        errors.append(f"test_skip_coverage mismatch: {cov.get('test_skip_coverage')!r} != {exp_test_skip_cov!r}")
+
+    fab_list = static_obs.get("ast_fabrication_findings")
+    if not isinstance(fab_list, list):
+        errors.append("ast_fabrication_findings must be a list")
+        fab_list = []
+
+    fab_citations = verified_citations_by_kind.get("ast_fabrication_go", []) + verified_citations_by_kind.get("ast_fabrication_py", [])
+    fab_cit_keys = {
+        (_norm_rel(c["path"]), c["start_line"], c["end_line"])
+        for c in fab_citations
+    }
+    for fidx, ff in enumerate(fab_list):
+        if not isinstance(ff, dict):
+            errors.append(f"ast_fabrication_findings[{fidx}] must be dict")
+            continue
+        ff_path = _norm_rel(str(ff.get("file") or ""))
+        ff_sl = ff.get("start_line")
+        ff_el = ff.get("end_line")
+        if ff_path.endswith(".go") and go_file_in_incomplete_pkg(ff_path, exp_incomplete_go):
+            errors.append(f"incomplete Go package finding must not be in ast_fabrication_findings: {ff_path}")
+        if (ff_path, ff_sl, ff_el) not in fab_cit_keys:
+            errors.append(f"ast_fabrication_findings[{fidx}] lacks matching verified citation: {(ff_path, ff_sl, ff_el)}")
+
+    exp_fab_confirmed = len(fab_list) > 0
+    if static_obs.get("test_fabrication_confirmed") is not exp_fab_confirmed:
+        errors.append(
+            f"test_fabrication_confirmed mismatch: {static_obs.get('test_fabrication_confirmed')!r} != {exp_fab_confirmed!r}"
+        )
+
+    skip_cits = []
+    for sk_kind in ("test_skip_go", "test_skip_py", "test_skip_rs", "test_skip_js", "test_skip_cpp", "test_skip_ci"):
+        skip_cits.extend(verified_citations_by_kind.get(sk_kind, []))
+    exp_skip_count: int | None = None if exp_test_skip_cov == "UNKNOWN" else len(skip_cits)
+    if static_obs.get("observed_skip_count") != exp_skip_count:
+        errors.append(f"observed_skip_count mismatch: {static_obs.get('observed_skip_count')!r} != {exp_skip_count!r}")
+
+    exp_ci = len(verified_citations_by_kind.get("ci_continue_on_error", []))
+    if static_obs.get("observed_ci_continue_on_error_count") != exp_ci:
+        errors.append(
+            f"observed_ci_continue_on_error_count mismatch: {static_obs.get('observed_ci_continue_on_error_count')!r} != {exp_ci!r}"
+        )
+
+    exp_tel = len(verified_citations_by_kind.get("product_telemetry", []))
+    if static_obs.get("observed_product_telemetry_count") != exp_tel:
+        errors.append(
+            f"observed_product_telemetry_count mismatch: {static_obs.get('observed_product_telemetry_count')!r} != {exp_tel!r}"
+        )
+
+    exp_dnt = len(verified_citations_by_kind.get("dnt_env_ref", []))
+    if static_obs.get("observed_dnt_ref_count") != exp_dnt:
+        errors.append(
+            f"observed_dnt_ref_count mismatch: {static_obs.get('observed_dnt_ref_count')!r} != {exp_dnt!r}"
+        )
+
+    exp_curl = len(verified_citations_by_kind.get("curl_pipe_install", []))
+    if static_obs.get("observed_curl_pipe_product_count") != exp_curl:
+        errors.append(
+            f"observed_curl_pipe_product_count mismatch: {static_obs.get('observed_curl_pipe_product_count')!r} != {exp_curl!r}"
+        )
+
+    exp_cred = len(verified_citations_by_kind.get("credential_access", []))
+    if static_obs.get("observed_credential_access_count") != exp_cred:
+        errors.append(
+            f"observed_credential_access_count mismatch: {static_obs.get('observed_credential_access_count')!r} != {exp_cred!r}"
+        )
+
+    lic_summary = static_obs.get("license_summary") if isinstance(static_obs.get("license_summary"), dict) else {}
+    lic_spdx = str(lic_summary.get("spdx") or "UNKNOWN")
+
+    opt_layers = static_obs.get("opt_out_layers") if isinstance(static_obs.get("opt_out_layers"), dict) else {}
+    has_any_opt_out = bool(
+        exp_dnt > 0
+        or (opt_layers.get("env_vars") or [])
+        or (opt_layers.get("cli_flags") or [])
+        or (opt_layers.get("config_keys") or [])
+    )
+
+    if exp_fab_confirmed:
+        v01 = "POOR"
+    elif exp_test_skip_cov == "UNKNOWN":
+        v01 = "MARGINAL"
+    elif exp_ci >= 1 or (exp_skip_count is not None and exp_skip_count >= 20):
+        v01 = "MARGINAL"
+    elif exp_skip_count is not None and exp_skip_count >= 1:
+        v01 = "ADEQUATE"
+    else:
+        v01 = "GOOD"
+
+    v02 = "GOOD" if lic_spdx and lic_spdx != "UNKNOWN" else "ADEQUATE"
+
+    if exp_tel >= 1 and exp_dnt == 0 and not has_any_opt_out:
+        v03 = "POOR"
+    elif exp_tel >= 1:
+        v03 = "MARGINAL"
+    else:
+        v03 = "GOOD"
+
+    if exp_cred >= 1 and exp_curl >= 1:
+        v04 = "POOR"
+    elif exp_curl >= 1 or exp_cred >= 1:
+        v04 = "MARGINAL"
+    else:
+        v04 = "GOOD"
+
+    expected_verdicts = {"01": v01, "02": v02, "03": v03, "04": v04}
+    got_verdicts = static_obs.get("static_dim_verdicts")
+    if got_verdicts != expected_verdicts:
+        errors.append(f"static_dim_verdicts mismatch: {got_verdicts!r} != {expected_verdicts!r}")
+
+    recomputed = {
+        "static_dim_verdicts": expected_verdicts,
+        "test_fabrication_confirmed": exp_fab_confirmed,
+        "incomplete_go_packages": exp_incomplete_go,
+        "observed_skip_count": exp_skip_count,
+        "observed_ci_continue_on_error_count": exp_ci,
+        "observed_product_telemetry_count": exp_tel,
+        "observed_dnt_ref_count": exp_dnt,
+        "observed_curl_pipe_product_count": exp_curl,
+        "observed_credential_access_count": exp_cred,
+        "test_skip_coverage": exp_test_skip_cov,
+    }
+    return (len(errors) == 0), recomputed, errors
 
 
 @dataclass(frozen=True)
@@ -602,35 +1102,360 @@ def _is_benign_pytest_configure(node: ast.FunctionDef) -> bool:
     return True
 
 
-def scan_python_test_ast(paths: list[Path], scan_conftest: bool = True) -> dict[str, Any]:
-    findings: list[dict[str, str]] = []
-    benign_hooks_reviewed: list[dict[str, str]] = []
-    for root_p in paths:
-        if not root_p.exists():
+def _is_name_main_if(node: ast.If) -> bool:
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq) or len(test.comparators) != 1:
+        return False
+    left, right = test.left, test.comparators[0]
+    for a, b in ((left, right), (right, left)):
+        if isinstance(a, ast.Name) and a.id == "__name__" and isinstance(b, ast.Constant) and b.value == "__main__":
+            return True
+    return False
+
+
+def _expr_contains_system_exit(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name) and node.id == "SystemExit":
+        return True
+    if isinstance(node, ast.Tuple):
+        return any(_expr_contains_system_exit(el) for el in node.elts)
+    return False
+
+
+def _is_system_exit_raises_with(node: ast.With | ast.AsyncWith) -> bool:
+    for item in node.items:
+        call = item.context_expr
+        if not isinstance(call, ast.Call):
             continue
-        files = [root_p] if root_p.is_file() else sorted(root_p.rglob("*.py"))
-        for fp in files:
-            if not scan_conftest and fp.name == "conftest.py":
-                continue
-            try:
-                src = fp.read_text(encoding="utf-8", errors="replace")
-                tree = ast.parse(src, filename=str(fp))
-            except SyntaxError as exc:
-                findings.append({"file": str(fp), "kind": "syntax_error", "detail": str(exc)})
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef) and node.name in FORBIDDEN_PY_HOOKS:
-                    findings.append({"file": str(fp), "kind": "forbidden_pytest_hook", "detail": node.name})
-                elif isinstance(node, ast.FunctionDef) and node.name == "pytest_configure":
-                    if _is_benign_pytest_configure(node):
-                        benign_hooks_reviewed.append({"file": str(fp), "kind": "benign_pytest_configure", "detail": "no config/pytest mutation"})
+        fn = call.func
+        attr = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+        if attr not in {"raises", "assertRaises"}:
+            continue
+        if call.args and _expr_contains_system_exit(call.args[0]):
+            return True
+        for kw in call.keywords:
+            if kw.arg == "expected_exception" and _expr_contains_system_exit(kw.value):
+                return True
+    return False
+
+
+def _has_fixture_decorator(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in fn_node.decorator_list:
+        tgt = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(tgt, ast.Name) and tgt.id == "fixture":
+            return True
+        if isinstance(tgt, ast.Attribute) and tgt.attr == "fixture":
+            return True
+    return False
+
+
+_OUTCOME_MUTATE_ATTRS = frozenset({"outcome", "wasxfail", "failed", "passed"})
+_CONFIG_GATING_OPTION_ATTRS = frozenset({
+    "exitfirst", "maxfail", "addopts", "ignore", "ignore_glob", "deselect",
+    "keyword", "markexpr", "continue_on_collection_errors", "xfail_strict",
+})
+
+
+def _analyze_strict_py_hook(node: ast.FunctionDef) -> tuple[bool, str]:
+    """Return (is_fabrication, reason) for pytest hooks under strict_test_context=True."""
+    fn_name = node.name
+    if fn_name == "pytest_runtest_makereport":
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for tgt in targets:
+                    if isinstance(tgt, ast.Attribute) and tgt.attr in _OUTCOME_MUTATE_ATTRS:
+                        return True, f"pytest_runtest_makereport_rewrites_{tgt.attr}"
+            elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in {"force_result", "force_exception"}:
+                    return True, f"pytest_runtest_makereport_{sub.func.attr}"
+            elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr":
+                if len(sub.args) >= 2 and isinstance(sub.args[1], ast.Constant) and sub.args[1].value in _OUTCOME_MUTATE_ATTRS:
+                    return True, f"pytest_runtest_makereport_setattr_{sub.args[1].value}"
+        return False, "read_only_makereport_hook"
+
+    if fn_name == "pytest_sessionfinish":
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for tgt in targets:
+                    if isinstance(tgt, ast.Attribute) and tgt.attr == "exitstatus":
+                        val = getattr(sub, "value", None)
+                        is_nonzero_fail = False
+                        if isinstance(val, ast.Constant) and isinstance(val.value, int) and not isinstance(val.value, bool) and val.value != 0:
+                            is_nonzero_fail = True
+                        elif isinstance(val, ast.Attribute) and val.attr in {"TESTS_FAILED", "INTERNAL_ERROR", "USAGE_ERROR", "INTERRUPTED"}:
+                            is_nonzero_fail = True
+                        if not is_nonzero_fail:
+                            return True, "pytest_sessionfinish_rewrites_exitstatus"
+            elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in {"exit", "_exit"}:
+                if isinstance(sub.func.value, ast.Name) and sub.func.value.id in {"os", "sys"}:
+                    if not sub.args or (isinstance(sub.args[0], ast.Constant) and sub.args[0].value in (0, None)):
+                        return True, "pytest_sessionfinish_forces_zero_exit"
+        return False, "cleanup_only_sessionfinish_hook"
+
+    if fn_name == "pytest_terminal_summary":
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for tgt in targets:
+                    if isinstance(tgt, ast.Attribute) and tgt.attr in {"exitstatus", "stats"}:
+                        return True, f"pytest_terminal_summary_rewrites_{tgt.attr}"
+            elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in {"clear", "pop"}:
+                if isinstance(sub.func.value, ast.Attribute) and sub.func.value.attr == "stats":
+                    return True, "pytest_terminal_summary_clears_stats"
+        return False, "read_only_terminal_summary_hook"
+
+    if fn_name == "pytest_collection_modifyitems":
+        items_names = [a.arg for a in node.args.args if a.arg in {"items"}] or ["items"]
+        items_set = set(items_names)
+        for stmt in node.body:
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                fn = stmt.value.func
+                if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id in items_set and fn.attr == "clear":
+                    return True, "pytest_collection_modifyitems_unconditional_clear"
+            elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                tgt = stmt.targets[0]
+                if (
+                    isinstance(tgt, ast.Subscript)
+                    and isinstance(tgt.value, ast.Name)
+                    and tgt.value.id in items_set
+                    and isinstance(stmt.value, ast.List)
+                    and len(stmt.value.elts) == 0
+                ):
+                    return True, "pytest_collection_modifyitems_unconditional_wipe"
+        return False, "conditional_collection_modifyitems_hook"
+
+    if fn_name == "pytest_ignore_collect":
+        return False, "pytest_ignore_collect_scope_hook"
+
+    if fn_name == "pytest_configure":
+        if _is_benign_pytest_configure(node):
+            return False, "benign_pytest_configure"
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for tgt in targets:
+                    if (
+                        isinstance(tgt, ast.Attribute)
+                        and isinstance(tgt.value, ast.Attribute)
+                        and tgt.value.attr == "option"
+                        and tgt.attr in _CONFIG_GATING_OPTION_ATTRS
+                    ):
+                        return True, f"pytest_configure_mutates_option_{tgt.attr}"
+                    if (
+                        isinstance(tgt, ast.Attribute)
+                        and isinstance(tgt.value, ast.Name)
+                        and tgt.value.id in {"pytest", "unittest"}
+                    ):
+                        return True, f"pytest_configure_monkeypatches_{tgt.value.id}"
+        return False, "pytest_configure_non_gating_setup"
+
+    return True, fn_name
+
+
+def _is_benign_non_zero_exit_call(call: ast.Call) -> bool:
+    """In strict_test_context=True, explicit failing exits (sys.exit(1) / sys.exit('msg')) do not fake pass."""
+    fn = call.func
+    if not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "sys" and fn.attr == "exit"):
+        return False
+    if len(call.args) != 1:
+        return False
+    arg = call.args[0]
+    if isinstance(arg, ast.JoinedStr):
+        return True
+    if isinstance(arg, ast.Constant):
+        if isinstance(arg.value, str) and len(arg.value) > 0:
+            return True
+        if isinstance(arg.value, int) and not isinstance(arg.value, bool) and arg.value != 0:
+            return True
+    return False
+
+
+def _fn_calls_os_fork(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Return variable names bound to os.fork() plus {'__HAS_FORK__'} sentinel if os.fork() is called."""
+    pids: set[str] = set()
+    has_fork = False
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+            if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "os" and sub.func.attr == "fork":
+                has_fork = True
+        if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Call) and isinstance(sub.value.func, ast.Attribute):
+            fv = sub.value.func
+            if isinstance(fv.value, ast.Name) and fv.value.id == "os" and fv.attr == "fork":
+                for tgt in sub.targets:
+                    if isinstance(tgt, ast.Name):
+                        pids.add(tgt.id)
+    if has_fork:
+        pids.add("__HAS_FORK__")
+    return pids
+
+
+def _is_fork_child_if(node: ast.If, fork_pids: set[str]) -> bool:
+    if not fork_pids:
+        return False
+    test = node.test
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1:
+        l, r = test.left, test.comparators[0]
+        if isinstance(l, ast.Name) and l.id in fork_pids and isinstance(r, ast.Constant) and r.value == 0:
+            return True
+        if isinstance(r, ast.Name) and r.id in fork_pids and isinstance(l, ast.Constant) and l.value == 0:
+            return True
+    if isinstance(test, ast.UnaryExpr) if False else (isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name) and test.operand.id in fork_pids):
+        return True
+    return False
+
+
+def scan_python_test_ast(
+    paths: list[Path],
+    scan_conftest: bool = True,
+    *,
+    base_dir: Path | None = None,
+    strict_test_context: bool = False,
+    source_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    findings: list[dict[str, Any]] = []
+    benign_hooks_reviewed: list[dict[str, Any]] = []
+
+    def _display_path_for_disk(fp: Path) -> str:
+        if base_dir is None:
+            return str(fp)
+        try:
+            return fp.resolve().relative_to(base_dir.resolve()).as_posix()
+        except ValueError:
+            return fp.as_posix()
+
+    def _scan_single(display_file: str, src: str) -> None:
+        if not scan_conftest and posixpath.basename(display_file) == "conftest.py":
+            return
+        try:
+            tree = ast.parse(src, filename=display_file)
+        except SyntaxError as exc:
+            ln = int(exc.lineno or 1)
+            msg = f"{display_file}:{ln}: {exc.msg}"
+            findings.append({
+                "file": display_file,
+                "kind": "syntax_error",
+                "start_line": ln,
+                "end_line": ln,
+                "detail": msg if base_dir is not None or source_map is not None else str(exc),
+            })
+            return
+
+        is_conftest_file = posixpath.basename(display_file) == "conftest.py"
+
+        def _visit(
+            node: ast.AST,
+            *,
+            in_main_guard: bool,
+            in_system_exit_raises: bool,
+            in_test_exec_context: bool,
+            in_fork_child: bool = False,
+            fork_pids: set[str] | None = None,
+        ) -> None:
+            if isinstance(node, ast.If) and _is_name_main_if(node):
+                _visit(node.test, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.body:
+                    _visit(s, in_main_guard=True, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.orelse:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                return
+
+            if isinstance(node, ast.If) and fork_pids and _is_fork_child_if(node, fork_pids):
+                _visit(node.test, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.body:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=True, fork_pids=fork_pids)
+                for s in node.orelse:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                return
+
+            if isinstance(node, (ast.With, ast.AsyncWith)) and _is_system_exit_raises_with(node):
+                for item in node.items:
+                    _visit(item.context_expr, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                    if item.optional_vars is not None:
+                        _visit(item.optional_vars, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.body:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=True, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                return
+
+            if isinstance(node, ast.ClassDef):
+                cls_is_test = in_test_exec_context or node.name.startswith("Test")
+                for dec in node.decorator_list:
+                    _visit(dec, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.body:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=cls_is_test, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                return
+
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                sl = int(getattr(node, "lineno", 1) or 1)
+                el = int(getattr(node, "end_lineno", sl) or sl)
+                if isinstance(node, ast.FunctionDef) and (node.name in FORBIDDEN_PY_HOOKS or node.name == "pytest_configure"):
+                    if strict_test_context:
+                        is_fab, detail_reason = _analyze_strict_py_hook(node)
+                        if is_fab:
+                            findings.append({"file": display_file, "kind": "forbidden_pytest_hook", "start_line": sl, "end_line": el, "detail": detail_reason})
+                        else:
+                            benign_hooks_reviewed.append({"file": display_file, "kind": node.name, "start_line": sl, "end_line": el, "detail": detail_reason})
+                    elif node.name in FORBIDDEN_PY_HOOKS:
+                        findings.append({"file": display_file, "kind": "forbidden_pytest_hook", "start_line": sl, "end_line": el, "detail": node.name})
                     else:
-                        findings.append({"file": str(fp), "kind": "forbidden_pytest_hook", "detail": "pytest_configure_mutates_config"})
-                elif isinstance(node, ast.Call):
-                    fn = node.func
-                    if isinstance(fn, ast.Attribute) and fn.attr in {"_exit", "exit"}:
-                        if isinstance(fn.value, ast.Name) and fn.value.id in {"os", "sys"}:
-                            findings.append({"file": str(fp), "kind": "process_exit_call", "detail": f"{fn.value.id}.{fn.attr}"})
+                        if _is_benign_pytest_configure(node):
+                            benign_hooks_reviewed.append({"file": display_file, "kind": "benign_pytest_configure", "start_line": sl, "end_line": el, "detail": "no config/pytest mutation"})
+                        else:
+                            findings.append({"file": display_file, "kind": "forbidden_pytest_hook", "start_line": sl, "end_line": el, "detail": "pytest_configure_mutates_config"})
+                fn_is_test = (
+                    in_test_exec_context
+                    or node.name.startswith("test_")
+                    or node.name.startswith("pytest_")
+                    or _has_fixture_decorator(node)
+                )
+                local_fork_pids = _fn_calls_os_fork(node) if strict_test_context else set()
+                for dec in node.decorator_list:
+                    _visit(dec, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+                for s in node.body:
+                    _visit(s, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=fn_is_test, in_fork_child=False, fork_pids=local_fork_pids)
+                return
+
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Attribute) and fn.attr in {"_exit", "exit"}:
+                    if isinstance(fn.value, ast.Name) and fn.value.id in {"os", "sys"}:
+                        if not strict_test_context:
+                            should_flag = True
+                        else:
+                            should_flag = (
+                                in_test_exec_context
+                                and (not in_main_guard)
+                                and (not in_system_exit_raises)
+                                and (not in_fork_child)
+                                and (not _is_benign_non_zero_exit_call(node))
+                            )
+                        if should_flag:
+                            sl = int(getattr(node, "lineno", 1) or 1)
+                            el = int(getattr(node, "end_lineno", sl) or sl)
+                            findings.append({"file": display_file, "kind": "process_exit_call", "start_line": sl, "end_line": el, "detail": f"{fn.value.id}.{fn.attr}"})
+
+            for child in ast.iter_child_nodes(node):
+                _visit(child, in_main_guard=in_main_guard, in_system_exit_raises=in_system_exit_raises, in_test_exec_context=in_test_exec_context, in_fork_child=in_fork_child, fork_pids=fork_pids)
+
+        _visit(
+            tree,
+            in_main_guard=False,
+            in_system_exit_raises=False,
+            in_test_exec_context=is_conftest_file,
+        )
+
+    if source_map is not None:
+        for rel_key in sorted(source_map.keys()):
+            _scan_single(rel_key, source_map[rel_key])
+    else:
+        for root_p in paths:
+            if not root_p.exists():
+                continue
+            files = [root_p] if root_p.is_file() else sorted(root_p.rglob("*.py"))
+            for fp in files:
+                src = fp.read_text(encoding="utf-8", errors="replace")
+                _scan_single(_display_path_for_disk(fp), src)
+
     return {"clean": len(findings) == 0, "findings": findings, "benign_hooks_reviewed": benign_hooks_reviewed}
 
 
@@ -692,7 +1517,7 @@ def verify_go_5_predicate_ptrace(
     return True, "ok"
 
 
-def evaluate_d2_test_01(evidence: dict[str, Any]) -> dict[str, Any]:
+def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: bool = True) -> dict[str, Any]:
     """
     Strict validator recomputation for Dimension 01 (Ship Truth) per r36 §2.3.
     """
@@ -700,7 +1525,7 @@ def evaluate_d2_test_01(evidence: dict[str, Any]) -> dict[str, Any]:
     contract = FROZEN_TEST_SUITE_CONTRACTS.get(repo)
     static_obs = evidence.get("static_observations", {})
 
-    if static_obs.get("test_fabrication_confirmed") is True:
+    if allow_static_fabrication and static_obs.get("test_fabrication_confirmed") is True:
         return {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None, "note": "static AST fabrication confirmed"}
 
     d2_test = evidence.get("d2_test")
@@ -952,13 +1777,32 @@ def evaluate_d2_test_01(evidence: dict[str, Any]) -> dict[str, Any]:
     return {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None, "note": "all offline tests executed and passed"}
 
 
-def evaluate_full_repo_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+def evaluate_full_repo_evidence(
+    evidence: dict[str, Any],
+    *,
+    require_scanner_provenance: bool = False,
+    expected_scanner_script_sha256: str | None = None,
+    expected_go_ast_sha256: str | None = None,
+) -> dict[str, Any]:
     """
     Deterministically evaluate all 4 dimensions & Option A candidate star gate
     from raw container + static evidence bundle.
     """
     profile = evidence.get("profile", "Profile A")
-    dim_01 = evaluate_d2_test_01(evidence)
+    runs_raw = evidence.get("runs", {})
+    has_dynamic_runs = isinstance(runs_raw, dict) and len(runs_raw) > 0
+
+    enforce_provenance = require_scanner_provenance or isinstance(evidence.get("scanner_provenance"), dict)
+    prov_ok = True
+    prov_errors: list[str] = []
+    if enforce_provenance:
+        prov_ok, _, prov_errors = compute_static_dim_verdicts_from_provenance(
+            evidence,
+            expected_scanner_script_sha256=expected_scanner_script_sha256,
+            expected_go_ast_sha256=expected_go_ast_sha256,
+        )
+
+    dim_01 = evaluate_d2_test_01(evidence, allow_static_fabrication=(prov_ok if enforce_provenance else True))
 
     # Dimension 02: Claim vs Code
     c02 = evidence.get("claim_vs_code", {})
@@ -1043,12 +1887,18 @@ def evaluate_full_repo_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
     all_complete = all(d["state"] in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for d in dims_out.values())
 
     static_obs = evidence.get("static_observations", {})
-    static_ok = bool(static_obs.get("static_citations_verified"))
+    static_ok = bool(static_obs.get("static_citations_verified")) and (prov_ok if enforce_provenance else True)
     static_map = static_obs.get("static_dim_verdicts") if isinstance(static_obs.get("static_dim_verdicts"), dict) else {}
     effective_dims: dict[str, dict[str, str]] = {}
     for dkey in REQUIRED_DIMS:
         dyn_state = dims_out[dkey]["state"]
-        if dyn_state != "NOT_TESTED":
+        is_static_fab_only = (
+            dkey == "ship_truth"
+            and dyn_state == "POOR"
+            and dims_out[dkey].get("note") == "static AST fabrication confirmed"
+            and not has_dynamic_runs
+        )
+        if dyn_state != "NOT_TESTED" and not is_static_fab_only:
             effective_dims[dkey] = {"state": dyn_state, "source": "container_dynamic"}
             continue
         num_key = DIM_NUM_KEY_MAP[dkey]
@@ -1076,7 +1926,7 @@ def evaluate_full_repo_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
                 continue
         effective_dims[dkey] = {"state": "NOT_TESTED", "source": "not_tested"}
 
-    dynamic_count = sum(1 for d in dims_out.values() if d["state"] != "NOT_TESTED")
+    dynamic_count = sum(1 for dkey in REQUIRED_DIMS if effective_dims[dkey]["source"] == "container_dynamic")
     effective_complete = all(d["state"] in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for d in effective_dims.values())
     if all_complete:
         assessment_track = "dynamic_full"
@@ -1114,6 +1964,8 @@ def evaluate_full_repo_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         "computed_candidate_stars": candidate_stars,
         "official_stars": None,  # ALWAYS null locally until offline Ed25519 notary sign-off at L3!
         "rating_mode": rating_mode,
+        "provenance_verified": prov_ok if enforce_provenance else None,
+        "provenance_errors": prov_errors if enforce_provenance else [],
     }
 
 

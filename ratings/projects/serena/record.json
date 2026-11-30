@@ -1,0 +1,94 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/serena.svg",
+  "canonical_record_sha256": "4d955532e54166e8333104bfac227f14361584af55af446b30020f52200140ec",
+  "category": "C5 Agent Skills",
+  "commit_sha": "46f5dca7a0847be965bee988b4efa3ca14cedb3b",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "静态提取许可为 GPL-3.0-or-later；主声明与源码实证一致边界保持只读归档。",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "产品源码外联信号 1 处（DNT 读取 0 处，未在沙箱抓包验证）。",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档 curl|sh 线索 0 处，敏感凭证读取线索 2 处（未测安装钩子）。",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "静态扫描覆盖 Python（跳测 146 / CI 放行 0），未运行沙箱。",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "skill",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "GOOD"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    }
+  },
+  "evidence_bundle_sha256": "98bd211b44a2ee45adfaa079c11d7a719bf08d994c5c61002a4186ed66d04745",
+  "evidence_links": [
+    {
+      "label": "src/serena/agno.py (第 73 到 73 行)",
+      "url": "https://github.com/oraios/serena/blob/46f5dca7a0847be965bee988b4efa3ca14cedb3b/src/serena/agno.py#L73-L73"
+    },
+    {
+      "label": "src/serena/analytics.py (第 66 到 66 行)",
+      "url": "https://github.com/oraios/serena/blob/46f5dca7a0847be965bee988b4efa3ca14cedb3b/src/serena/analytics.py#L66-L66"
+    }
+  ],
+  "evidence_relpath": "reports/redcrag-series/batch-03-ratings/evidence/serena.json",
+  "fair_note": "基于提交 46f5dca7a084 执行只读源码静态扫描（未启动容器实跑）；许可：GPL-3.0-or-later；覆盖状态：FULL。当前仅公开 P0 只读归档证据，未展示正式星级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "serena 静态扫描：跳测 146 处，产品遥测 1 处（未跑沙箱）。",
+  "id": "serena-46f5dca",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "GPL-3.0-or-later",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-30T16:50:00Z"
+  },
+  "mitigation_cmds": "# 仅保留只读锁定版本源码核查\ngit clone --depth 1 https://github.com/oraios/serena",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 3,
+  "profile": "Profile B",
+  "profile_short": "Profile B",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "oraios/serena",
+  "repo_url": "https://github.com/oraios/serena",
+  "short_sha": "46f5dca",
+  "slug": "serena",
+  "stars_snapshot": 31852,
+  "tested_commit_sha": "46f5dca7a0847be965bee988b4efa3ca14cedb3b",
+  "tested_month": "2026-11"
+}
