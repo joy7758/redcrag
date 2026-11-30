@@ -1,0 +1,68 @@
+name: RedCrag Freshness & Advisory Monitor (Read-Only)
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readonly-freshness-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Inspect release phase fail-closed
+        id: phase
+        run: |
+          PHASE="$(python3 -c 'import json, sys; d = json.load(open("ratings/index.json", encoding="utf-8")); p = d.get("release_phase"); p in {"p0_archive", "p1_live_monitored"} or sys.exit(2); print(p)')"
+          echo "release_phase=$PHASE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout published gh-pages site read-only (P1 only)
+        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: .site-checkout
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download P1 audited release metadata (P1 only)
+        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
+        run: |
+          if [ -z "$REDCRAG_EXPECTED_ATTESTATION_SHA256" ] || [ -z "$REDCRAG_P1_RELEASE_TAG" ]; then
+            echo "Missing REDCRAG_EXPECTED_ATTESTATION_SHA256 or REDCRAG_P1_RELEASE_TAG repository variable" >&2
+            exit 2
+          fi
+          mkdir -p .audit-meta
+          gh release download "$REDCRAG_P1_RELEASE_TAG" -p release-attestation.json -p site-deploy-manifest.json -D .audit-meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}
+          REDCRAG_P1_RELEASE_TAG: ${{ vars.REDCRAG_P1_RELEASE_TAG }}
+
+      - name: Run P0 read-only freshness & drift self-check
+        if: steps.phase.outputs.release_phase == 'p0_archive'
+        run: |
+          python3 scripts/check_freshness.py --drill
+          python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --check-upstream-readonly
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run P1 audited read-only freshness & Camo verification
+        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
+        run: |
+          python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --attestation .audit-meta/release-attestation.json --expected-attestation-sha256 "$REDCRAG_EXPECTED_ATTESTATION_SHA256" --manifest .audit-meta/site-deploy-manifest.json --site-root-dir .site-checkout --require-audited-inputs --check-upstream-readonly
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}

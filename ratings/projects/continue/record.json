@@ -1,0 +1,93 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/continue.svg",
+  "canonical_record_sha256": "c91342f4f5eded4b1c1edca7d6cefae3333360ba4b27cdc517213a58d8477287",
+  "category": "C1 AI Coding Agents",
+  "commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "2.0 版本里确实按说明删掉了老版 PostHog 和 Sentry 监控，这方面没撒谎",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "旧的大统计删干净了，不过命令行工具仍带自动检查更新，也不认 DO_NOT_TRACK 开关",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "安装脚本里套了一层又一层的 curl 管道下载后直接丢给 bash 运行，风险较高",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "原仓库已归档停更未跑沙箱；但查源码有 52 处直接跳过测试，且当时主干流水线一直红灯",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "POOR"
+    }
+  },
+  "evidence_bundle_sha256": "c2e9ae33c4f5c219804e3f962fbab79810795ecaf1e33adaff3ae70bf6453c49",
+  "evidence_links": [
+    {
+      "label": "危险的嵌套 curl | bash 安装脚本 (install.sh 第 190 行)",
+      "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/scripts/install.sh#L190"
+    },
+    {
+      "label": "README 里给出的一键管道安装命令行 (extensions/cli/README.md)",
+      "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/README.md"
+    }
+  ],
+  "fair_note": "原项目已在 GitHub 标为归档只读，且 2.0 架构中确实删掉了 PostHog 和 Sentry；问题是老测试集里有多达 52 处直接 skip，CLI 安装脚本里还用 curl 下载后直接丢给 bash，再嵌套下载另一个远端脚本执行。建议直接下载官方编译好的压缩包并核对哈希，不要用一键安装脚本；本轮仅基于锁定源码局部核查，暂未正式定级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "2.0 版已经老实删掉了旧监控代码，但全仓还留着 52 处跳过测试，安装脚本还玩“管道套管道”在线拉代码直接跑",
+  "id": "continue-5522c6f",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-29T15:00:00Z"
+  },
+  "mitigation_cmds": "# 千万别直接运行官网上那行 curl | bash 一键脚本，建议去 Releases 页手下二进制压缩包核对校验和",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 2,
+  "profile": "Profile A",
+  "profile_short": "Profile A",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "continuedev/continue",
+  "repo_url": "https://github.com/continuedev/continue",
+  "short_sha": "5522c6f",
+  "slug": "continue",
+  "stars_snapshot": 36590,
+  "tested_commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
+  "tested_month": "2026-11"
+}

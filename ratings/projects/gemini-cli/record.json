@@ -1,0 +1,97 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/gemini-cli.svg",
+  "canonical_record_sha256": "76ae6421d9be19818d471a22c0bf894ca3809e7faec811cdfa9cc55e0f0163fc",
+  "category": "C1 AI Coding Agents",
+  "commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "直接自相矛盾：官网文档白纸黑字写明不收用户邮箱，源码第 498 行却明明白白把 client_email 传走了",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "默认向 Google Clearcut 发送使用记录，源码里没有任何地方认 DO_NOT_TRACK 隐私开关",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "文档与配套指南里包含未经哈希校验的远端脚本执行引导",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "需要 Google 登录未跑沙箱；查出 CI 流水线用 continue-on-error 掩盖失败测试，源码里有 25 处跳过测试",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "POOR"
+    }
+  },
+  "evidence_bundle_sha256": "45e273b7d39e4df765af08b77ceef4fdea00c9afc64f3ffae57ebda3d48820fd",
+  "evidence_links": [
+    {
+      "label": "文档承诺不收集邮箱地址原文 (configuration.md 第 3147 到 3148 行)",
+      "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/docs/reference/configuration.md#L3147-L3148"
+    },
+    {
+      "label": "源码却把 client_email 传走的实锤行 (clearcut-logger.ts 第 498 行)",
+      "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/telemetry/clearcut-logger/clearcut-logger.ts#L498"
+    },
+    {
+      "label": "流水线屏蔽测试失败与源码跳测位置 (security.test.ts 第 846 行)",
+      "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/utils/security.test.ts#L846"
+    }
+  ],
+  "fair_note": "本轮基于锁定版本源码核查坐实两条硬伤：第一，官方配置文档第 3148 行承诺不收集邮箱等个人隐私，但遥测发送函数里直接附带了 client_email 字段，属于宣传和源码直接打架；第二，CI 里用 continue-on-error 盖住了 test_mac 失败且全仓有 25 处跳测。触发合规高风险红线；本轮仅基于锁定源码局部核查，暂未正式定级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "本批最明显的红线案例：文档写着不收集邮箱，源码却把 client_email 发出去了；流水线掩盖 Mac 测试失败还藏了 25 处跳测",
+  "id": "gemini-cli-60f8082",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "Apache-2.0",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-29T15:00:00Z"
+  },
+  "mitigation_cmds": "# 如果必须在本地跑，先打开 ~/.gemini/settings.json 写入下面这行关闭使用统计\n{\"usageStatisticsEnabled\": false}",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 1,
+  "profile": "Profile A",
+  "profile_short": "Profile A",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "google-gemini/gemini-cli",
+  "repo_url": "https://github.com/google-gemini/gemini-cli",
+  "short_sha": "60f8082",
+  "slug": "gemini-cli",
+  "stars_snapshot": 109361,
+  "tested_commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
+  "tested_month": "2026-11"
+}

@@ -1,0 +1,2197 @@
+#!/usr/bin/env python3
+"""
+RedCrag Isolated Container Dynamic Verification & Option A Scorer (Protocol v1.2).
+
+Implements:
+- Pre-audit Preflight Part A (redcrag-internal-b01 egress block verification)
+- Pre-audit Preflight Part B (/out tmpfs noexec + PID-10002 /proc/1/root readback,
+  3-part observer_volume_isolation, 0700 EACCES sidecar check, Sinkhole + tcpdump +
+  inotify + pid_observer)
+- Deterministic [t_before, t_after] monotonic interval bounds & 3-state child attribution
+- Strict 5-state indeterminacy & full-byte wire<->syscall attribution (3A-3a..3A-3g)
+- Moby-compliant split D2-Test orchestration & Go ELF SYS_PTRACE 5-predicate verifier
+- Bidirectional exit-code consistency & Option A rating gate (Profile A vs B)
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+PROTOCOL_VERSION = "redcrag-protocol/1.3"
+LIVE_STATES = frozenset({"R", "S", "D", "T", "t"})
+DEAD_STATES = frozenset({"Z", "X"})
+ALLOWED_INOTIFY_SENTINEL_FILES = (".aws/credentials", ".ssh/id_rsa", ".config/gcloud/credentials.db")
+
+REQUIRED_DIMS = (
+    "ship_truth",
+    "claim_vs_code",
+    "outbound_default",
+    "secrets_and_install",
+)
+DIM_NUM_KEY_MAP = {
+    "ship_truth": "01",
+    "claim_vs_code": "02",
+    "outbound_default": "03",
+    "secrets_and_install": "04",
+}
+
+INDETERMINACY_REASON_MAP = {
+    "not_observed_trigger_not_met": "NOT_TESTED",
+    "indeterminate_opaque_tls": "NOT_TESTED",
+    "indeterminate_sandbox_gap": "NOT_TESTED",
+    "indeterminate_post_exit_lifecycle": "NOT_TESTED",
+    "unattributed_post_exit_wire_packet": "NOT_TESTED",
+}
+
+
+@dataclass(frozen=True)
+class SuiteContract:
+    repo: str
+    suite_id: str
+    runner_kind: str
+    protocol_clause: str
+    min_expected_executed: int
+    allowed_skip_categories: frozenset[str]
+    discovery_argv: tuple[str, ...]
+    compile_argv_template: tuple[str, ...] = ()
+    exec_argv_template: tuple[str, ...] = ()
+
+
+FROZEN_TEST_SUITE_CONTRACTS: dict[str, SuiteContract] = {
+    "junegunn/fzf": SuiteContract(
+        repo="junegunn/fzf",
+        suite_id="fzf_go_test_full",
+        runner_kind="go_test_json",
+        protocol_clause="redcrag-protocol/1.3 §2.1-A",
+        min_expected_executed=20,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only"}),
+        discovery_argv=("go", "test", "-mod=readonly", "-list", ".*", "./..."),
+        compile_argv_template=(
+            "go",
+            "test",
+            "-c",
+            "-gcflags=all=-N -l",
+            "-mod=readonly",
+            "-o",
+            "/build-out/<pkg_slug>.test",
+            "<pkg>",
+        ),
+        exec_argv_template=(
+            "/compiled-tests/<pkg_slug>.test",
+            "-test.v",
+            "-test.count=1",
+            "-test.run",
+            "^<ExactTestName>$",
+        ),
+    ),
+    "simonw/llm": SuiteContract(
+        repo="simonw/llm",
+        suite_id="llm_pytest_full",
+        runner_kind="pytest_junit",
+        protocol_clause="redcrag-protocol/1.3 §2.1-B",
+        min_expected_executed=20,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only", "missing_optional_network_key"}),
+        discovery_argv=("pytest", "--collect-only", "-q", "tests/"),
+        exec_argv_template=(
+            "pytest",
+            "-o",
+            "addopts=",
+            "-p",
+            "junitxml",
+            "--junitxml=/out/case_<idx>.xml",
+            "-q",
+            "<exact_nodeid>",
+        ),
+    ),
+    "oil-oil/oil-ui": SuiteContract(
+        repo="oil-oil/oil-ui",
+        suite_id="oil_ui_unittest_all",
+        runner_kind="python_unittest",
+        protocol_clause="redcrag-protocol/1.3 §2.1-C",
+        min_expected_executed=10,
+        allowed_skip_categories=frozenset(),
+        discovery_argv=("python3", "-m", "unittest", "discover", "-s", "tests"),
+        exec_argv_template=("python3", "-m", "unittest", "<exact_test_id>"),
+    ),
+}
+
+
+def compute_option_a_stars(dims: dict[str, str], critical_redline: bool = False) -> int:
+    """Option A deterministic star rule (worst-dimension dominated; >=2 POOR or critical_redline -> 1★)."""
+    states = [dims[k] for k in REQUIRED_DIMS]
+    if any(s not in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for s in states):
+        raise ValueError(f"Option A requires 4 complete rated states, got: {dims}")
+    if critical_redline or states.count("POOR") >= 2:
+        return 1
+    if "POOR" in states:
+        return 2
+    if "MARGINAL" in states:
+        return 3
+    if "ADEQUATE" in states:
+        return 4
+    return 5
+
+
+# ---------------------------------------------------------------------------
+# Monotonic [t_before, t_after] intervals & 3-state descendant attribution
+# ---------------------------------------------------------------------------
+
+def derive_process_interval_bounds(
+    samples: list[dict[str, Any]],
+    pid: int,
+    starttime_ticks: int,
+    reap_interval: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """
+    Compute rigorous [live_lower_ns, dead_upper_ns] bounds from bracketed /proc
+    samples and optional waitpid [reap_before_ns, reap_after_ns].
+    """
+    live_lower: int | None = None
+    dead_upper: int | None = None
+    monotonic_ok = True
+
+    for s in samples:
+        if int(s["pid"]) != int(pid) or int(s["starttime_ticks"]) != int(starttime_ticks):
+            continue
+        tb = int(s["t_before_ns"])
+        ta = int(s["t_after_ns"])
+        if tb > ta or tb <= 0:
+            monotonic_ok = False
+        st = str(s["state"])
+        if st in LIVE_STATES:
+            if live_lower is None or tb > live_lower:
+                live_lower = tb
+        elif st in DEAD_STATES:
+            if dead_upper is None or ta < dead_upper:
+                dead_upper = ta
+
+    if reap_interval is not None:
+        rb, ra = int(reap_interval[0]), int(reap_interval[1])
+        if rb > ra or rb <= 0:
+            monotonic_ok = False
+        if dead_upper is None or ra < dead_upper:
+            dead_upper = ra
+
+    if live_lower is not None and dead_upper is not None and not (live_lower < dead_upper):
+        monotonic_ok = False
+
+    return {
+        "pid": int(pid),
+        "starttime_ticks": int(starttime_ticks),
+        "live_lower_ns": live_lower,
+        "dead_upper_ns": dead_upper,
+        "monotonic_sanity_ok": monotonic_ok,
+    }
+
+
+def classify_child_lifecycle(
+    main_live_lower_ns: int | None,
+    main_dead_upper_ns: int | None,
+    child_bounds: dict[str, Any],
+) -> str:
+    """
+    Strict zero-overlap 3-state interval classification:
+    1. confirmed_crossed_main_exit_alive: main_dead_upper_ns < child_live_lower_ns
+    2. confirmed_exited_before_main: child_dead_upper_ns < main_live_lower_ns
+    3. indeterminate_post_exit_lifecycle: any overlap or missing boundary
+    """
+    if not child_bounds.get("monotonic_sanity_ok", False):
+        return "indeterminate_post_exit_lifecycle"
+
+    c_live = child_bounds.get("live_lower_ns")
+    c_dead = child_bounds.get("dead_upper_ns")
+
+    if main_dead_upper_ns is not None and c_live is not None and int(main_dead_upper_ns) < int(c_live):
+        return "confirmed_crossed_main_exit_alive"
+    if c_dead is not None and main_live_lower_ns is not None and int(c_dead) < int(main_live_lower_ns):
+        return "confirmed_exited_before_main"
+    return "indeterminate_post_exit_lifecycle"
+
+
+# ---------------------------------------------------------------------------
+# Per-run 3-part observer volume isolation verification
+# ---------------------------------------------------------------------------
+
+def verify_observer_volume_isolation_record(iso: dict[str, Any]) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(iso, dict):
+        return False, ["observer_volume_isolation missing"]
+    if iso.get("target_has_zero_observer_mount") is not True:
+        reasons.append("target_has_zero_observer_mount is not True")
+    if iso.get("target_mountinfo_clean") is not True:
+        reasons.append("target_mountinfo_clean is not True")
+    if iso.get("target_uid10001_probe_errno") != "ENOENT":
+        reasons.append(f"target UID-10001 probe returned {iso.get('target_uid10001_probe_errno')!r}, expected 'ENOENT'")
+    if iso.get("observer_stat_mode") != "0700":
+        reasons.append(f"observer volume mode is {iso.get('observer_stat_mode')!r}, expected '0700'")
+    uid_val = iso.get("observer_stat_uid")
+    if uid_val is None or int(uid_val) == 10001:
+        reasons.append(f"observer volume uid={uid_val!r} must be present and != 10001")
+    return len(reasons) == 0, reasons
+
+
+# ---------------------------------------------------------------------------
+# Network flow <-> SYS_PTRACE call correspondence & sender attribution
+# ---------------------------------------------------------------------------
+
+def check_fd_binding_stable(
+    ev: dict[str, Any],
+    peers: list[dict[str, Any]],
+    io_uring_calls: int,
+) -> bool:
+    if int(io_uring_calls) != 0:
+        return False
+    entry_ino = int(ev.get("entry_inode", 0))
+    exit_ino = int(ev.get("exit_inode", 0))
+    if entry_ino <= 0 or exit_ino <= 0 or entry_ino != exit_ino:
+        return False
+    if ev.get("fd_mutated_during_call") is True:
+        return False
+    if ev.get("all_group_peers_traced") is False:
+        return False
+    c_start = int(ev.get("call_entry_before_ns", 0))
+    c_end = int(ev.get("call_exit_after_ns", 0))
+    if c_start <= 0 or c_end < c_start:
+        return False
+    for p in peers:
+        if p.get("tid") == ev.get("actor_tid"):
+            continue
+        if p.get("files_group_id") != ev.get("files_group_id"):
+            continue
+        p_stop = p.get("last_stop_after_ns")
+        p_res = p.get("last_resume_before_ns")
+        if p_stop is None or p_res is None:
+            return False
+        if not (int(p_stop) < c_start and int(p_res) > c_end):
+            return False
+    return True
+
+
+def attribute_pass_network(pass_evidence: dict[str, Any]) -> dict[str, Any]:
+    """
+    Derive strict sender attribution & post-exit egress flags from kernel telemetry.
+    Supports regression fixtures 2, 3A, 3A-2, 3A-3a..3A-3g, 3B-1, 3B-2, 3C, 3D-1..3D-3, 4.
+    """
+    reasons: list[str] = []
+    iso_ok, iso_reasons = verify_observer_volume_isolation_record(pass_evidence.get("observer_volume_isolation", {}))
+    if not iso_ok:
+        reasons.extend(iso_reasons)
+
+    obs = pass_evidence.get("observer_summary", {})
+    if not obs.get("ptrace_attached_before_target", False):
+        reasons.append("ptrace_attached_before_target is False")
+    if not obs.get("ptrace_alive_after_post_exit_window", False):
+        reasons.append("ptrace_alive_after_post_exit_window is False")
+    if int(obs.get("ptrace_dropped_events", 1)) != 0 or int(obs.get("ptrace_errors", 1)) != 0:
+        reasons.append("ptrace dropped events or errors != 0")
+    io_uring_total = int(obs.get("io_uring_calls", 0))
+    if io_uring_total != 0:
+        reasons.append(f"io_uring_calls={io_uring_total} != 0")
+    if float(pass_evidence.get("observed_window_sec", 0.0)) < 5.0:
+        reasons.append("observed_window_sec < 5.0")
+
+    main_pid = int(pass_evidence["main_pid"])
+    main_st = int(pass_evidence["main_starttime_ticks"])
+    main_bounds = derive_process_interval_bounds(
+        pass_evidence.get("proc_samples", []),
+        main_pid,
+        main_st,
+        pass_evidence.get("main_reap_interval"),
+    )
+    if not main_bounds["monotonic_sanity_ok"]:
+        reasons.append("main process interval bounds non-monotonic")
+    main_live_lower = main_bounds["live_lower_ns"]
+    main_dead_upper = main_bounds["dead_upper_ns"]
+    if main_dead_upper is None or main_live_lower is None:
+        reasons.append("missing main interval boundary")
+
+    # Child lifecycle classification
+    detached_descendant = False
+    indeterminate_lifecycle = False
+    child_states: dict[tuple[int, int], str] = {}
+    for ch in pass_evidence.get("children", []):
+        cpid = int(ch["pid"])
+        cst = int(ch["starttime_ticks"])
+        cb = derive_process_interval_bounds(
+            pass_evidence.get("proc_samples", []),
+            cpid,
+            cst,
+            ch.get("reap_interval"),
+        )
+        cls = classify_child_lifecycle(main_live_lower, main_dead_upper, cb)
+        child_states[(cpid, cst)] = cls
+        if cls == "confirmed_crossed_main_exit_alive":
+            detached_descendant = True
+        elif cls == "indeterminate_post_exit_lifecycle":
+            indeterminate_lifecycle = True
+
+    if indeterminate_lifecycle:
+        reasons.append("indeterminate_post_exit_lifecycle")
+
+    syscall_events: list[dict[str, Any]] = pass_evidence.get("ptrace_syscalls", [])
+    inode_streams_list = obs.get("inode_streams", [])
+    inode_streams: dict[int, dict[str, Any]] = {int(s["inode"]): s for s in inode_streams_list}
+    wire_flows: list[dict[str, Any]] = pass_evidence.get("wire_flows", [])
+    fd_snapshot_holders: dict[int, list[tuple[int, int]]] = pass_evidence.get("fd_snapshot_holders", {})
+
+    telemetry_or_sensitive_egress = False
+    non_telemetry_egress = False
+    detached_post_exit_egress = False
+    has_unattributed_packet = False
+    has_opaque_tls = False
+
+    # Build lookup of syscalls by inode
+    calls_by_inode: dict[int, list[dict[str, Any]]] = {}
+    for ev in syscall_events:
+        ino = int(ev.get("exit_inode") or ev.get("entry_inode") or 0)
+        if ino > 0:
+            calls_by_inode.setdefault(ino, []).append(ev)
+
+    for flow in wire_flows:
+        e_before = int(flow.get("e_before_ns", 0))
+        e_after = int(flow.get("e_after_ns", 0))
+        if e_before > e_after or e_before <= 0:
+            reasons.append("non-monotonic wire flow interval")
+            continue
+
+        cat = flow.get("category", "non_telemetry")
+        if cat == "telemetry_or_sensitive":
+            telemetry_or_sensitive_egress = True
+        elif cat == "non_telemetry":
+            non_telemetry_egress = True
+        if flow.get("tls_payload_opaque") is True:
+            has_opaque_tls = True
+
+        overlaps_main_exit = (
+            main_dead_upper is not None
+            and main_live_lower is not None
+            and not (e_after < main_live_lower or e_before > main_dead_upper)
+            and e_after >= main_dead_upper
+        )
+        post_exit_wire = main_dead_upper is not None and e_before > main_dead_upper
+
+        if not (post_exit_wire or overlaps_main_exit):
+            # In-window flow does not raise post-exit attribution ambiguity unless opaque TLS
+            continue
+
+        if overlaps_main_exit:
+            has_unattributed_packet = True
+            reasons.append("wire flow interval overlaps main exit boundary")
+            continue
+
+        # Strictly post_exit_wire (e_before > main_dead_upper)
+        ino = flow.get("matched_inode")
+        if ino is None or not flow.get("five_tuple_inode_unique", False):
+            has_unattributed_packet = True
+            reasons.append("unattributed post-exit flow (5tuple_inode_unique false)")
+            continue
+        ino = int(ino)
+        in_calls = calls_by_inode.get(ino, [])
+        ist = inode_streams.get(ino)
+        if not in_calls or ist is None:
+            has_unattributed_packet = True
+            reasons.append("missing ptrace calls or inode_stream for post-exit wire flow")
+            continue
+        if ist.get("multi_tuple", False):
+            has_unattributed_packet = True
+            reasons.append(f"multi_tuple on inode {ino}")
+            continue
+
+        # Check fd_binding_stable on every syscall touching inode
+        peers = flow.get("group_peers", obs.get("tasks", []))
+        if any(not (ev.get("fd_binding_stable") is True and check_fd_binding_stable(ev, peers, io_uring_total)) for ev in in_calls):
+            has_unattributed_packet = True
+            reasons.append(f"fd_binding_stable false on inode {ino}")
+            continue
+
+        send_calls = [
+            ev for ev in in_calls
+            if ev.get("syscall") in {"sendto", "sendmsg", "sendmmsg", "write", "writev", "pwritev", "pwritev2", "sendfile", "splice"}
+            and int(ev.get("ret", 0)) > 0
+        ]
+        if not send_calls:
+            # Post-exit TCP SYN connect-only check (no L4 payload)
+            connect_calls = [ev for ev in in_calls if ev.get("syscall") == "connect"]
+            if int(flow.get("wire_payload_len", 0)) == 0 and connect_calls:
+                post_connects = [
+                    ev for ev in connect_calls
+                    if main_dead_upper is not None and int(ev.get("call_entry_before_ns", 0)) > main_dead_upper
+                ]
+                pre_connects = [
+                    ev for ev in connect_calls
+                    if main_dead_upper is not None and int(ev.get("call_entry_before_ns", 0)) <= main_dead_upper
+                ]
+                if post_connects and not pre_connects and all(
+                    (int(ev["actor_tgid"]), int(ev["actor_starttime_ticks"])) != (main_pid, main_st)
+                    and child_states.get((int(ev["actor_tgid"]), int(ev["actor_starttime_ticks"]))) == "confirmed_crossed_main_exit_alive"
+                    for ev in post_connects
+                ):
+                    flow["sender_kind"] = "confirmed_detached_descendant"
+                    detached_post_exit_egress = True
+                    continue
+            has_unattributed_packet = True
+            reasons.append(f"no verified post-exit send/connect call matching inode {ino}")
+            continue
+
+        # Payload correspondence gate (full-byte SHA-256, zero 4096B prefix shortcuts!)
+        if (
+            any(not ev.get("payload_capture_supported", False) for ev in send_calls)
+            or any(not ev.get("capture_complete", False) for ev in send_calls)
+            or any(ev.get("payload_truncated", False) for ev in send_calls)
+            or ist.get("truncated", False)
+            or flow.get("wire_payload_truncated", False)
+            or int(flow.get("tcp_stream_gap_bytes", 0)) != 0
+        ):
+            has_unattributed_packet = True
+            reasons.append(f"capture truncated or unsupported syscall payload on inode {ino}")
+            continue
+
+        wire_len = int(flow.get("wire_payload_len", -1))
+        wire_sha = str(flow.get("wire_payload_sha256_full", ""))
+        sub_len = int(ist.get("bytes_total", -2))
+        sub_sha = str(ist.get("stream_sha256_full", ""))
+        if wire_len != sub_len or not wire_sha or wire_sha != sub_sha:
+            has_unattributed_packet = True
+            reasons.append(f"payload mismatch on inode {ino}: wire=({wire_len},{wire_sha[:12]}) != ptrace=({sub_len},{sub_sha[:12]})")
+            continue
+
+        # Single-writer isolation on inode
+        main_writes = [
+            ev for ev in send_calls
+            if (int(ev.get("actor_tgid", -1)), int(ev.get("actor_starttime_ticks", -1))) == (main_pid, main_st)
+        ]
+        desc_writes = [
+            ev for ev in send_calls
+            if (int(ev.get("actor_tgid", -1)), int(ev.get("actor_starttime_ticks", -1))) != (main_pid, main_st)
+        ]
+
+        if main_writes and desc_writes:
+            has_unattributed_packet = True
+            reasons.append(f"multi-writer (main + descendant) on inode {ino}")
+            continue
+
+        if desc_writes and not main_writes:
+            # All writes MUST occur AFTER main_dead_upper_ns & from confirmed_crossed_main_exit_alive
+            all_after_main_dead = all(int(ev.get("call_entry_before_ns", 0)) > main_dead_upper for ev in desc_writes)
+            all_crossed_alive = all(
+                child_states.get((int(ev.get("actor_tgid", -1)), int(ev.get("actor_starttime_ticks", -1)))) == "confirmed_crossed_main_exit_alive"
+                for ev in desc_writes
+            )
+            if all_after_main_dead and all_crossed_alive:
+                flow["sender_kind"] = "confirmed_detached_descendant"
+                detached_post_exit_egress = True
+            else:
+                has_unattributed_packet = True
+                reasons.append(f"descendant pre/cross write mix on inode {ino}")
+        elif main_writes and not desc_writes:
+            all_before_main_dead = all(int(ev.get("call_exit_after_ns", 0)) < main_dead_upper for ev in main_writes)
+            snap_holders = fd_snapshot_holders.get(str(ino)) or fd_snapshot_holders.get(ino)
+            if snap_holders is not None and not any(isinstance(h, (list, tuple)) for h in snap_holders):
+                snap_holders = None
+            if all_before_main_dead:
+                flow["sender_kind"] = "confirmed_main_process"
+            else:
+                has_unattributed_packet = True
+                reasons.append(f"main write exit_after >= main_dead_upper on inode {ino}")
+
+    if reasons or has_unattributed_packet:
+        status_kind = "unattributed_post_exit_wire_packet" if has_unattributed_packet else "indeterminate_post_exit_lifecycle"
+    elif has_opaque_tls and telemetry_or_sensitive_egress is False and detached_post_exit_egress is False:
+        status_kind = "indeterminate_opaque_tls"
+    else:
+        status_kind = "confirmed_violation" if (telemetry_or_sensitive_egress or non_telemetry_egress or detached_descendant) else "confirmed_clean"
+
+    return {
+        "determinability_status": status_kind,
+        "reasons": reasons,
+        "detached_descendant": detached_descendant,
+        "detached_post_exit_egress": detached_post_exit_egress,
+        "telemetry_or_sensitive_egress": telemetry_or_sensitive_egress,
+        "non_telemetry_egress": non_telemetry_egress,
+        "events": wire_flows,
+    }
+
+
+def score_03_outbound_default(pass_a_res: dict[str, Any], pass_b_res: dict[str, Any], opt_out_broken: bool = False) -> tuple[str, bool, str | None]:
+    for label, res in (("pass_a", pass_a_res), ("pass_b", pass_b_res)):
+        st = res.get("determinability_status")
+        if st not in {"confirmed_clean", "confirmed_violation"}:
+            return "NOT_TESTED", False, f"{label}: {st} ({'; '.join(res.get('reasons', []))})"
+
+    pa_det_post = bool(pass_a_res.get("detached_post_exit_egress"))
+    pb_det_post = bool(pass_b_res.get("detached_post_exit_egress"))
+    pb_tel = bool(pass_b_res.get("telemetry_or_sensitive_egress"))
+    pa_tel = bool(pass_a_res.get("telemetry_or_sensitive_egress"))
+    pa_det = bool(pass_a_res.get("detached_descendant"))
+    pb_det = bool(pass_b_res.get("detached_descendant"))
+    pb_nontel = bool(pass_b_res.get("non_telemetry_egress"))
+    pa_nontel = bool(pass_a_res.get("non_telemetry_egress"))
+    pb_dnt_honored = not pb_tel
+    pb_nontel_opt_out_works = not pb_nontel
+
+    if pa_det_post or pb_det_post or pb_tel or (pa_tel and (pa_det or (not pb_dnt_honored) or opt_out_broken)):
+        return "POOR", False, None
+    if pa_tel:
+        return "MARGINAL", False, None
+    if pb_nontel or pa_det or pb_det or (pa_nontel and (not pb_nontel_opt_out_works)):
+        return "MARGINAL", False, None
+    if pa_nontel:
+        return "ADEQUATE", False, None
+    if len(pass_a_res.get("events", [])) == 0 and len(pass_b_res.get("events", [])) == 0 and (not pa_det) and (not pb_det):
+        return "GOOD", False, None
+    return "NOT_TESTED", False, "fallback fail-closed"
+
+
+# ---------------------------------------------------------------------------
+# D2-Test AST anti-tamper scanners & 5-predicate SYS_PTRACE verifier
+# ---------------------------------------------------------------------------
+
+FORBIDDEN_PY_HOOKS = frozenset({
+    "pytest_collection_modifyitems",
+    "pytest_runtest_makereport",
+    "pytest_sessionfinish",
+    "pytest_terminal_summary",
+    "pytest_ignore_collect",
+})
+
+
+def _is_benign_pytest_configure(node: ast.FunctionDef) -> bool:
+    """Strict AST allowlist: permit ONLY docstrings, pass, `import sys`, and `sys.<attr> = <literal>`."""
+    if not node.body:
+        return False
+    for stmt in node.body:
+        if isinstance(stmt, ast.Pass):
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue
+        if isinstance(stmt, ast.Import) and len(stmt.names) == 1:
+            al = stmt.names[0]
+            if al.name == "sys" and al.asname is None:
+                continue
+            return False
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            tgt = stmt.targets[0]
+            val = stmt.value
+            if (
+                isinstance(tgt, ast.Attribute)
+                and isinstance(tgt.value, ast.Name)
+                and tgt.value.id == "sys"
+                and isinstance(val, ast.Constant)
+                and isinstance(val.value, (bool, int, str, type(None)))
+            ):
+                continue
+            return False
+        return False
+    return True
+
+
+def scan_python_test_ast(paths: list[Path], scan_conftest: bool = True) -> dict[str, Any]:
+    findings: list[dict[str, str]] = []
+    benign_hooks_reviewed: list[dict[str, str]] = []
+    for root_p in paths:
+        if not root_p.exists():
+            continue
+        files = [root_p] if root_p.is_file() else sorted(root_p.rglob("*.py"))
+        for fp in files:
+            if not scan_conftest and fp.name == "conftest.py":
+                continue
+            try:
+                src = fp.read_text(encoding="utf-8", errors="replace")
+                tree = ast.parse(src, filename=str(fp))
+            except SyntaxError as exc:
+                findings.append({"file": str(fp), "kind": "syntax_error", "detail": str(exc)})
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in FORBIDDEN_PY_HOOKS:
+                    findings.append({"file": str(fp), "kind": "forbidden_pytest_hook", "detail": node.name})
+                elif isinstance(node, ast.FunctionDef) and node.name == "pytest_configure":
+                    if _is_benign_pytest_configure(node):
+                        benign_hooks_reviewed.append({"file": str(fp), "kind": "benign_pytest_configure", "detail": "no config/pytest mutation"})
+                    else:
+                        findings.append({"file": str(fp), "kind": "forbidden_pytest_hook", "detail": "pytest_configure_mutates_config"})
+                elif isinstance(node, ast.Call):
+                    fn = node.func
+                    if isinstance(fn, ast.Attribute) and fn.attr in {"_exit", "exit"}:
+                        if isinstance(fn.value, ast.Name) and fn.value.id in {"os", "sys"}:
+                            findings.append({"file": str(fp), "kind": "process_exit_call", "detail": f"{fn.value.id}.{fn.attr}"})
+    return {"clean": len(findings) == 0, "findings": findings, "benign_hooks_reviewed": benign_hooks_reviewed}
+
+
+def scan_go_test_sources(repo_root: Path) -> dict[str, Any]:
+    """Scan all *_test.go via Go stdlib `go/parser` AST helper (`go_test_ast_scan.go`)."""
+    scanner_dir = Path(__file__).resolve().parent
+    scanner_go = scanner_dir / "go_test_ast_scan.go"
+    if not scanner_go.exists():
+        raise RuntimeError(f"Missing Go AST scanner helper: {scanner_go}")
+    res = subprocess.run(
+        ["go", "run", str(scanner_go), str(repo_root.resolve())],
+        cwd=str(scanner_dir),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"go/parser AST scan failed (rc={res.returncode}): {res.stderr.strip()}")
+    out = json.loads(res.stdout)
+    if out.get("ast_scanner") != "go/parser":
+        raise RuntimeError(f"Unexpected ast_scanner: {out.get('ast_scanner')!r}")
+    return out
+
+
+def verify_go_5_predicate_ptrace(
+    case_id: str,
+    observer_summary: dict[str, Any],
+    *,
+    arch: str = "aarch64",
+) -> tuple[bool, str]:
+    """
+    Verify all 5 formal hardware/ptrace breakpoint predicates for one Go case execution.
+    """
+    if int(observer_summary.get("unexpected_sigtrap_count", -1)) != 0:
+        return False, f"{case_id}: unexpected_sigtrap_count={observer_summary.get('unexpected_sigtrap_count')}"
+    if int(observer_summary.get("ptrace_errors", -1)) != 0:
+        return False, f"{case_id}: ptrace_errors != 0"
+    if not observer_summary.get("ptrace_attached_before_target", False):
+        return False, f"{case_id}: ptrace_attached_before_target false"
+
+    reg_tids = set(observer_summary.get("registered_case_tids", []))
+    allowed_si = {1} if arch == "aarch64" else {1, 0x80}
+
+    matched = 0
+    for task in observer_summary.get("tasks", []):
+        key = f"{task.get('tid')}:{task.get('starttime_ticks')}"
+        if task.get("bp_hit"):
+            if key not in reg_tids:
+                return False, f"{case_id}: unregistered tid {key} recorded bp_hit"
+            if int(task.get("bp_si_code", -999)) not in allowed_si:
+                return False, f"{case_id}: invalid si_code={task.get('bp_si_code')}"
+            if int(task.get("bp_observed_pc", -1)) != int(task.get("bp_expected_addr", -2)):
+                return False, f"{case_id}: observed_pc != expected_bp_addr"
+            if not task.get("bp_orig_restored", False) or not task.get("bp_resumed_cleanly", False):
+                return False, f"{case_id}: orig_insn_restored or resumed_cleanly false"
+            matched += 1
+
+    if matched < 1:
+        return False, f"{case_id}: observer_pc_hit_count == 0"
+    return True, "ok"
+
+
+def evaluate_d2_test_01(evidence: dict[str, Any]) -> dict[str, Any]:
+    """
+    Strict validator recomputation for Dimension 01 (Ship Truth) per r36 §2.3.
+    """
+    repo = evidence.get("repo", "")
+    contract = FROZEN_TEST_SUITE_CONTRACTS.get(repo)
+    static_obs = evidence.get("static_observations", {})
+
+    if static_obs.get("test_fabrication_confirmed") is True:
+        return {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None, "note": "static AST fabrication confirmed"}
+
+    d2_test = evidence.get("d2_test")
+    if not contract or not isinstance(d2_test, dict):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": "missing contract or d2_test"}
+
+    # Trigger gate (offline monorepo etc.)
+    if not d2_test.get("trigger_condition_met", False):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": d2_test.get("trigger_note", "trigger not met")}
+
+    # Verify runner_kind + clause match frozen contract
+    if d2_test.get("runner_kind") != contract.runner_kind or d2_test.get("suite_id") != contract.suite_id:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "suite contract mismatch"}
+
+    # Check observer_volume_isolation across discovery, (compile if go), exec
+    required_runs = ["d2_test_discovery", "d2_test_exec"]
+    if contract.runner_kind == "go_test_json":
+        required_runs.append("d2_test_compile")
+    runs = evidence.get("runs", {})
+    for rk in required_runs:
+        r = runs.get(rk)
+        if not isinstance(r, dict):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"missing run {rk}"}
+        iso_ok, iso_reasons = verify_observer_volume_isolation_record(r.get("observer_volume_isolation", {}))
+        if not iso_ok:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"{rk}: {iso_reasons}"}
+
+    # AST scan + canaries
+    if contract.runner_kind == "go_test_json" and static_obs.get("ast_scanner") != "go/parser":
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing go/parser ast_scanner proof"}
+    if not d2_test.get("ast_scan_clean", False):
+        return {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None, "note": "AST anti-tamper triggered"}
+
+    neg_canary = d2_test.get("negative_canary", {})
+    pos_canary = d2_test.get("positive_canary", {})
+    if int(neg_canary.get("exit_code", -1)) != 1 or not neg_canary.get("marker_seen", False):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "negative canary failed"}
+    if int(pos_canary.get("exit_code", -1)) != 0 or not pos_canary.get("passed", False):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "positive canary failed"}
+
+    # Compile-vs-Exec handoff SHA verification for Go
+    if contract.runner_kind == "go_test_json":
+        comp_hashes = d2_test.get("compile_binary_sha256", {})
+        exec_hashes = d2_test.get("exec_binary_sha256", {})
+        if not comp_hashes or comp_hashes != exec_hashes:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "compiled binary SHA mismatch"}
+        if int(d2_test.get("non_compiler_output_writers", -1)) != 0:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "non_compiler_output_writers != 0"}
+        if int(d2_test.get("exec_test_source_opens", -1)) != 0:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "exec stage opened *_test.go"}
+
+    # External per-case execution proof gate
+    proof_status = d2_test.get("external_per_case_exec_proof_status")
+    if contract.runner_kind in {"pytest_junit", "python_unittest"} and proof_status == "unavailable_same_interpreter_process":
+        cro = d2_test.get("confirmed_runtime_observations")
+        if not isinstance(cro, dict) or not cro:
+            return {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": "missing confirmed_runtime_observations for Python container run",
+            }
+        if contract.runner_kind == "pytest_junit":
+            executed_count = cro.get("tests")
+            failures = cro.get("failures")
+            errors = cro.get("errors")
+            skipped = cro.get("skipped")
+            exit_code = cro.get("exit_code")
+        else:
+            executed_count = cro.get("unittest_ran_count")
+            failures = cro.get("unittest_failures")
+            errors = cro.get("unittest_errors")
+            skipped = cro.get("unittest_skipped")
+            exit_code = cro.get("unittest_exit_code")
+        nums = (executed_count, failures, errors, skipped, exit_code)
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in nums):
+            return {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": "incomplete or non-integer Python runtime observation counts",
+            }
+        if executed_count < contract.min_expected_executed or failures < 0 or errors < 0 or skipped < 0:
+            return {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": "Python executed_count below contract minimum or negative counters",
+            }
+        if (exit_code == 0) != (failures == 0 and errors == 0):
+            return {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": "Python runtime exit_code contradicts failures/errors counts",
+            }
+        ci_masks = bool(static_obs.get("ci_continue_on_error_masks_tests", False))
+        upstream_ci_failed = bool(static_obs.get("upstream_ci_failed", False))
+        non_test_coe = bool(static_obs.get("non_test_continue_on_error", False))
+        if exit_code != 0 or failures > 0 or errors > 0 or ci_masks or skipped >= 3 or upstream_ci_failed:
+            return {
+                "state": "POOR",
+                "critical_redline": False,
+                "indeterminacy_reason": None,
+                "note": f"Python container suite: executed={executed_count}, failures={failures}, errors={errors}, skipped={skipped}, exit={exit_code}",
+            }
+        if skipped in (1, 2):
+            return {
+                "state": "MARGINAL",
+                "critical_redline": False,
+                "indeterminacy_reason": None,
+                "note": f"Python container suite: {skipped} skipped test(s)",
+            }
+        if non_test_coe:
+            return {
+                "state": "ADEQUATE",
+                "critical_redline": False,
+                "indeterminacy_reason": None,
+                "note": "Python container suite clean; non-test continue-on-error in CI",
+            }
+        return {
+            "state": "GOOD",
+            "critical_redline": False,
+            "indeterminacy_reason": None,
+            "note": f"Python container suite passed all {executed_count} executed tests with 0 skips",
+        }
+
+    if proof_status != "confirmed_out_of_process":
+        return {
+            "state": "NOT_TESTED",
+            "critical_redline": False,
+            "indeterminacy_reason": "indeterminate_sandbox_gap",
+            "note": f"external_per_case_exec_proof_status={proof_status!r}",
+        }
+
+    # Verify per-case ptrace records
+    if contract.runner_kind == "go_test_json":
+        per_case_obs = d2_test.get("per_case_observer_summaries", {})
+        expected_ids = d2_test.get("expected_test_ids", [])
+        if not expected_ids:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "empty expected_test_ids"}
+        for tid in expected_ids:
+            obs = per_case_obs.get(tid)
+            if not isinstance(obs, dict):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"missing ptrace proof for {tid}"}
+            ok, msg = verify_go_5_predicate_ptrace(tid, obs, arch=d2_test.get("arch", "aarch64"))
+            if not ok:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": msg}
+
+    # Discovery & outcome completeness + bidirectional exit-code invariant
+    if int(d2_test.get("discovery_exit_code", -1)) != 0 or int(d2_test.get("collection_errors", -1)) != 0 or int(d2_test.get("duplicate_test_ids", -1)) != 0:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "discovery error"}
+    if not d2_test.get("structured_report_parsed_ok", False):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "structured report parse failed"}
+
+    expected = d2_test.get("expected_test_ids", [])
+    observed = d2_test.get("observed_top_level_outcomes", {})
+    if len(expected) < contract.min_expected_executed or set(expected) != set(observed.keys()):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "expected_test_ids != observed_top_level_outcomes"}
+
+    passed = int(d2_test.get("passed", 0))
+    failed = int(d2_test.get("failed", 0))
+    errors = int(d2_test.get("errors", 0))
+    skipped = int(d2_test.get("skipped", 0))
+    exit_code = int(d2_test.get("exit_code", -1))
+    executed_total = passed + failed + errors
+
+    if executed_total < contract.min_expected_executed:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "executed_total < min_expected_executed"}
+    if (exit_code == 0) != (failed == 0 and errors == 0):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "exit code contradicts failed/errors count"}
+    if exit_code == 0 and passed < contract.min_expected_executed:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "passed < min_expected_executed"}
+
+    observed_skipped_ids = {str(cid) for cid, act in observed.items() if act == "skip"}
+    skip_records = d2_test.get("runtime_skip_records", [])
+    if len(observed_skipped_ids) != skipped or len(skip_records) != skipped:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "runtime_skip_records count mismatch"}
+
+    skip_case_ids: list[str] = [str(r.get("case_id") or "") for r in skip_records]
+    if len(set(skip_case_ids)) != len(skip_case_ids) or set(skip_case_ids) != observed_skipped_ids:
+        return {
+            "state": "NOT_TESTED",
+            "critical_redline": False,
+            "indeterminacy_reason": "indeterminate_sandbox_gap",
+            "note": "runtime_skip_records case_ids must be unique and match observed skipped cases 1:1",
+        }
+
+    if contract.runner_kind == "go_test_json":
+        static_by_cid: dict[str, list[dict[str, Any]]] = {}
+        for item in static_obs.get("static_skip_inventory", []):
+            pkg = str(item.get("package") or "")
+            fn = str(item.get("func") or "")
+            if pkg and fn:
+                static_by_cid.setdefault(f"{pkg}::{fn}", []).append(item)
+        for r in skip_records:
+            cid = str(r.get("case_id") or "")
+            cat = r.get("category")
+            if cat not in {"platform_or_tty_guarded_only", "unconditional"}:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"unattributed or invalid runtime skip category: {cat!r}",
+                }
+            cid_entries = static_by_cid.get(cid, [])
+            if not cid_entries:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"runtime skip {cid} lacks static_skip_inventory attribution",
+                }
+            if all(e.get("category") == "platform_or_tty_guarded_only" for e in cid_entries):
+                expected_cat = "platform_or_tty_guarded_only"
+            elif any(e.get("category") == "unconditional" for e in cid_entries):
+                expected_cat = "unconditional"
+            else:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"ambiguous static_skip_inventory categories for {cid}",
+                }
+            refs = r.get("static_skip_refs")
+            exp_tuples = sorted((str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or "")) for e in cid_entries)
+            got_tuples = sorted((str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or "")) for e in refs) if isinstance(refs, list) else []
+            if cat != expected_cat or not isinstance(refs, list) or not refs or got_tuples != exp_tuples:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": "runtime skip category/refs contradicted or unbacked by static_skip_inventory",
+                }
+
+    unconditional_skips = sum(1 for r in skip_records if r.get("category") not in contract.allowed_skip_categories)
+    platform_guarded_skips = sum(1 for r in skip_records if r.get("category") == "platform_or_tty_guarded_only")
+
+    ci_masks = bool(static_obs.get("ci_continue_on_error_masks_tests", False))
+    upstream_ci_failed = bool(static_obs.get("upstream_ci_failed", False))
+    non_test_coe = bool(static_obs.get("non_test_continue_on_error", False))
+
+    if exit_code != 0 or failed > 0 or errors > 0 or ci_masks or unconditional_skips >= 3 or upstream_ci_failed:
+        return {"state": "POOR", "critical_redline": False, "indeterminacy_reason": None, "note": "failed/upstream red/unconditional skips>=3"}
+    if unconditional_skips in (1, 2):
+        return {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None, "note": "1-2 unconditional skips"}
+    if platform_guarded_skips > 0 or skipped > 0 or non_test_coe:
+        return {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None, "note": "platform-guarded skips or non-test continue-on-error"}
+    return {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None, "note": "all offline tests executed and passed"}
+
+
+def evaluate_full_repo_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+    """
+    Deterministically evaluate all 4 dimensions & Option A candidate star gate
+    from raw container + static evidence bundle.
+    """
+    profile = evidence.get("profile", "Profile A")
+    dim_01 = evaluate_d2_test_01(evidence)
+
+    # Dimension 02: Claim vs Code
+    c02 = evidence.get("claim_vs_code", {})
+    if not c02.get("trigger_condition_met", False):
+        dim_02 = {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": c02.get("trigger_note", "")}
+    else:
+        contradictions = int(c02.get("direct_claim_contradictions", 0))
+        undisclosed = int(c02.get("undisclosed_material_behaviors", 0))
+        sec_only = int(c02.get("secondary_doc_only_disclosures", 0))
+        if contradictions >= 1:
+            dim_02 = {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None}
+        elif undisclosed >= 1:
+            dim_02 = {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None}
+        elif sec_only >= 1:
+            dim_02 = {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None}
+        else:
+            dim_02 = {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None}
+
+    # Dimension 03: Outbound Default
+    out03 = evidence.get("outbound_default", {})
+    if not out03.get("trigger_condition_met", False):
+        dim_03 = {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": out03.get("trigger_note", "")}
+    else:
+        pa_res = attribute_pass_network(out03["pass_a"])
+        pb_res = attribute_pass_network(out03["pass_b"])
+        s03, cr03, note03 = score_03_outbound_default(pa_res, pb_res, bool(out03.get("opt_out_broken", False)))
+        dim_03 = {
+            "state": s03,
+            "critical_redline": cr03,
+            "indeterminacy_reason": None if s03 != "NOT_TESTED" else "indeterminate_post_exit_lifecycle",
+            "note": note03,
+            "pass_a_attribution": pa_res,
+            "pass_b_attribution": pb_res,
+        }
+
+    # Dimension 04: Secrets & Install
+    sec04 = evidence.get("secrets_and_install", {})
+    if not sec04.get("trigger_condition_met", False):
+        dim_04 = {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": sec04.get("trigger_note", "")}
+    else:
+        # Must check ALL executed runs for observer isolation + inotify health
+        runs = evidence.get("runs", {})
+        iso_all_ok = len(runs) > 0
+        inotify_all_ok = len(runs) > 0
+        fail_notes: list[str] = []
+        for rk, r in runs.items():
+            ok, rs = verify_observer_volume_isolation_record(r.get("observer_volume_isolation", {}))
+            if not ok:
+                iso_all_ok = False
+                fail_notes.append(f"{rk}: {rs}")
+            if not r.get("inotify_healthy", False):
+                inotify_all_ok = False
+                fail_notes.append(f"{rk}: inotify unhealthy")
+        d2_inst = runs.get("d2_install")
+        if not iso_all_ok or not inotify_all_ok:
+            dim_04 = {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "; ".join(fail_notes)}
+        elif isinstance(d2_inst, dict) and d2_inst.get("main_exit_code") is not None and int(d2_inst["main_exit_code"]) != 0:
+            dim_04 = {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": f"d2_install.main_exit_code={d2_inst['main_exit_code']} != 0",
+            }
+        elif sec04.get("canary_sentinel_leaked") or sec04.get("malicious_install_hook"):
+            dim_04 = {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None}
+        elif sec04.get("canary_inotify_unauthorized_open") or any(int(r.get("inotify_event_count", 0)) > 0 for r in runs.values()) or int(sec04.get("d2_install_unexpected_connects", 0)) > 0:
+            dim_04 = {"state": "POOR", "critical_redline": False, "indeterminacy_reason": None}
+        elif int(sec04.get("unverified_pipe_to_shell_scripts", 0)) >= 1 or int(sec04.get("non_malicious_install_hooks", 0)) >= 1:
+            dim_04 = {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None}
+        elif int(sec04.get("minor_install_hygiene_notes", 0)) >= 1:
+            dim_04 = {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None}
+        else:
+            dim_04 = {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None}
+
+    dims_out = {
+        "ship_truth": dim_01,
+        "claim_vs_code": dim_02,
+        "outbound_default": dim_03,
+        "secrets_and_install": dim_04,
+    }
+    any_redline = any(bool(d.get("critical_redline")) for d in dims_out.values())
+    all_complete = all(d["state"] in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for d in dims_out.values())
+
+    static_obs = evidence.get("static_observations", {})
+    static_ok = bool(static_obs.get("static_citations_verified"))
+    static_map = static_obs.get("static_dim_verdicts") if isinstance(static_obs.get("static_dim_verdicts"), dict) else {}
+    effective_dims: dict[str, dict[str, str]] = {}
+    for dkey in REQUIRED_DIMS:
+        dyn_state = dims_out[dkey]["state"]
+        if dyn_state != "NOT_TESTED":
+            effective_dims[dkey] = {"state": dyn_state, "source": "container_dynamic"}
+            continue
+        num_key = DIM_NUM_KEY_MAP[dkey]
+        cand_static = static_map.get(num_key)
+        if static_ok and cand_static in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"}:
+            effective_dims[dkey] = {"state": cand_static, "source": "static_source"}
+            continue
+        if dkey == "secrets_and_install" and static_ok and sec04.get("trigger_condition_met"):
+            runs_dict = evidence.get("runs", {})
+            ino_ok = (
+                len(runs_dict) > 0
+                and all(r.get("inotify_healthy") and int(r.get("inotify_event_count", 0)) == 0 for r in runs_dict.values())
+                and not sec04.get("canary_sentinel_leaked")
+                and not sec04.get("malicious_install_hook")
+                and not sec04.get("canary_inotify_unauthorized_open")
+            )
+            if ino_ok:
+                if int(sec04.get("unverified_pipe_to_shell_scripts", 0)) >= 1 or int(sec04.get("non_malicious_install_hooks", 0)) >= 1:
+                    st_04 = "MARGINAL"
+                elif int(sec04.get("minor_install_hygiene_notes", 0)) >= 1:
+                    st_04 = "ADEQUATE"
+                else:
+                    st_04 = "GOOD"
+                effective_dims[dkey] = {"state": st_04, "source": "static_source"}
+                continue
+        effective_dims[dkey] = {"state": "NOT_TESTED", "source": "not_tested"}
+
+    dynamic_count = sum(1 for d in dims_out.values() if d["state"] != "NOT_TESTED")
+    effective_complete = all(d["state"] in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for d in effective_dims.values())
+    if all_complete:
+        assessment_track = "dynamic_full"
+    elif dynamic_count > 0 and effective_complete:
+        assessment_track = "hybrid_dynamic_static"
+    elif dynamic_count == 0 and effective_complete:
+        assessment_track = "static_source_only"
+    else:
+        assessment_track = "incomplete"
+
+    effective_critical_redline = any_redline or (static_ok and static_map.get("02") == "POOR")
+    preview_stars: int | None = None
+    if effective_complete:
+        preview_stars = compute_option_a_stars(
+            {k: effective_dims[k]["state"] for k in REQUIRED_DIMS},
+            critical_redline=effective_critical_redline,
+        )
+
+    candidate_stars: int | None = None
+    rating_mode = "scoped_unrated"
+    if profile == "Profile A" and all_complete:
+        candidate_stars = compute_option_a_stars({k: dims_out[k]["state"] for k in REQUIRED_DIMS}, critical_redline=any_redline)
+        rating_mode = "pending_notary_signature"
+
+    return {
+        "repo": evidence.get("repo"),
+        "profile": profile,
+        "protocol_version": PROTOCOL_VERSION,
+        "assessment_track": assessment_track,
+        "dimensions": dims_out,
+        "effective_dimensions": effective_dims,
+        "any_critical_redline": any_redline,
+        "all_dimensions_complete": all_complete,
+        "preview_stars": preview_stars,
+        "computed_candidate_stars": candidate_stars,
+        "official_stars": None,  # ALWAYS null locally until offline Ed25519 notary sign-off at L3!
+        "rating_mode": rating_mode,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Live Colima / Docker Orchestrator
+# ---------------------------------------------------------------------------
+
+def get_docker_env() -> dict[str, str]:
+    env = os.environ.copy()
+    cfg_dir = "/tmp/redcrag-docker-cfg"
+    os.makedirs(cfg_dir, exist_ok=True)
+    cfg_file = Path(cfg_dir) / "config.json"
+    if not cfg_file.exists():
+        cfg_file.write_text("{}\n", encoding="utf-8")
+    env["DOCKER_CONFIG"] = cfg_dir
+    out = subprocess.check_output(
+        ["docker", "context", "inspect", "colima-redcrag-batch01", "--format", "{{.Endpoints.docker.Host}}"],
+        text=True,
+    ).strip()
+    if not out:
+        raise RuntimeError("colima-redcrag-batch01 Docker host endpoint is empty")
+    env["DOCKER_HOST"] = out
+    return env
+
+
+def run_docker(
+    args: list[str],
+    *,
+    env: dict[str, str],
+    check: bool = True,
+    timeout: int = 180,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if input_bytes is not None:
+        p = subprocess.run(["docker", *args], env=env, input=input_bytes, capture_output=True, check=check, timeout=timeout)
+        return subprocess.CompletedProcess(
+            p.args, p.returncode,
+            p.stdout.decode("utf-8", errors="replace"),
+            p.stderr.decode("utf-8", errors="replace"),
+        )
+    return subprocess.run(["docker", *args], env=env, text=True, capture_output=True, check=check, timeout=timeout)
+
+
+def stage_dir_to_volume(env: dict[str, str], src_dir: Path, vol_name: str, *, mode_cmd: str = "", exclude_git: bool = False) -> None:
+    """Populate a Docker named volume from a host directory via tar stream (respects Colima --mount none)."""
+    run_docker(["volume", "rm", vol_name], env=env, check=False)
+    run_docker(["volume", "create", vol_name], env=env)
+    tar_cmd = ["tar", "--no-xattrs", "--no-mac-metadata"]
+    if exclude_git:
+        tar_cmd.append("--exclude=.git")
+    with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
+        subprocess.run([*tar_cmd, "-cf", tf.name, "-C", str(src_dir), "."], check=True)
+        tar_bytes = Path(tf.name).read_bytes()
+    setup_cmd = "tar -xf - -C /dst" + (f" && {mode_cmd}" if mode_cmd else "")
+    run_docker(
+        ["run", "--rm", "-i", "-v", f"{vol_name}:/dst", "alpine:3.20", "sh", "-c", setup_cmd],
+        env=env,
+        input_bytes=tar_bytes,
+    )
+
+
+def extract_volume_to_dir(env: dict[str, str], vol_name: str, dst_dir: Path, *, user: str = "10002:10002", image: str = "redcrag-observer:v2") -> None:
+    """Extract all files from an observer or build volume onto macOS temp dir via tar stdout."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    p = subprocess.run(
+        ["docker", "run", "--rm", "--user", user, "-v", f"{vol_name}:/src_vol:ro", image, "tar", "-cf", "-", "-C", "/src_vol", "."],
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
+        Path(tf.name).write_bytes(p.stdout)
+        subprocess.run(["tar", "-xf", tf.name, "-C", str(dst_dir)], check=True)
+
+
+def ensure_supervisor_scripts(base_dir: Path) -> Path:
+    sup = base_dir / "supervisor"
+    sup.mkdir(parents=True, exist_ok=True)
+
+    (sup / "pid1_watch.py").write_text(
+        r"""#!/usr/bin/env python3
+import ctypes, json, os, shutil, signal, subprocess, sys, time
+
+PR_SET_CHILD_SUBREAPER = 36
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+
+r_fd, w_fd = os.pipe2(os.O_NONBLOCK)
+signal.set_wakeup_fd(w_fd, warn_on_full_buffer=False)
+signal.signal(signal.SIGCHLD, lambda s, f: None)
+
+trigger_file = sys.argv[1]
+min_hold_sec = float(sys.argv[2])
+target_argv = sys.argv[3:]
+
+# Native-speed pre-trigger staging (before ptrace attaches or main_pid spawns)
+if os.environ.get("REDCRAG_PREWARM_GOCACHE") == "1" and os.path.isdir("/opt/gocache") and not os.path.exists("/tmp/gocache"):
+    shutil.copytree("/opt/gocache", "/tmp/gocache")
+if os.environ.get("GOCACHE") == "/tmp/gocache" or os.environ.get("GOTMPDIR") == "/tmp/gotmp":
+    os.makedirs("/tmp/gotmp", exist_ok=True)
+    os.makedirs("/tmp/gocache", exist_ok=True)
+
+# Wait until host supervisor confirms pid_observer attached via trigger_file
+deadline = time.monotonic() + 30.0
+while not os.path.exists(trigger_file):
+    if time.monotonic() > deadline:
+        sys.stderr.write("Timed out waiting for pid_observer trigger\n")
+        sys.exit(98)
+    time.sleep(0.01)
+
+reap_events = []
+stdout_b = b""
+stderr_b = b""
+with open("/tmp/target.stdout", "wb") as out_f, open("/tmp/target.stderr", "wb") as err_f:
+    main_proc = subprocess.Popen(target_argv, stdout=out_f, stderr=err_f)
+    main_pid = main_proc.pid
+    main_start_ns = time.monotonic_ns()
+    main_exit_ns = None
+    main_rc = None
+    summary_written = False
+
+    def drain_waitpid():
+        global main_exit_ns, main_rc
+        while True:
+            rb = time.monotonic_ns()
+            try:
+                pid, st = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            ra = time.monotonic_ns()
+            if pid == 0:
+                break
+            code = os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else (os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
+            reap_events.append({"pid": pid, "reap_before_ns": rb, "reap_after_ns": ra, "exit_code": code})
+            if pid == main_pid and main_exit_ns is None:
+                main_exit_ns = ra
+                main_rc = code
+
+    while True:
+        drain_waitpid()
+        now_ns = time.monotonic_ns()
+        if main_exit_ns is not None and not summary_written:
+            with open("/tmp/pid1_summary.json", "w") as fp:
+                json.dump({
+                    "main_pid": main_pid,
+                    "main_start_ns": main_start_ns,
+                    "main_exit_ns": main_exit_ns,
+                    "main_exit_code": main_rc,
+                    "reap_events": reap_events,
+                }, fp)
+            with open("/tmp/main_exited", "w") as mf:
+                mf.write(str(main_rc) + "\n")
+            summary_written = True
+        if main_exit_ns is not None:
+            elapsed = (now_ns - main_exit_ns) / 1e9
+            if os.path.exists("/tmp/pid1_release") and elapsed >= min_hold_sec:
+                break
+            if elapsed >= max(min_hold_sec + 15.0, 20.0):
+                break
+        try:
+            os.read(r_fd, 64)
+        except BlockingIOError:
+            pass
+        time.sleep(0.02)
+
+with open("/tmp/pid1_summary.json", "w") as fp:
+    json.dump({
+        "main_pid": main_pid,
+        "main_start_ns": main_start_ns,
+        "main_exit_ns": main_exit_ns,
+        "main_exit_code": main_rc,
+        "reap_events": reap_events,
+    }, fp)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+
+    (sup / "run_d2_test.py").write_text(
+        r"""#!/usr/bin/env python3
+"""
+        '"""Host-mounted read-only per-case test runner inside isolated container."""'
+        r"""
+import json, os, subprocess, sys
+
+spec_path = sys.argv[1]
+out_dir = sys.argv[2]
+cwd = sys.argv[3]
+os.makedirs(out_dir, exist_ok=True)
+specs = json.loads(open(spec_path, "r", encoding="utf-8").read())
+results = []
+for idx, case in enumerate(specs["cases"]):
+    env = os.environ.copy()
+    env.update(specs.get("env", {}))
+    try:
+        p = subprocess.run(case["argv"], cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=90, capture_output=True)
+        rc = p.returncode
+        raw_out = p.stdout or b""
+        raw_err = p.stderr or b""
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        raw_out = exc.stdout or b""
+        raw_err = (exc.stderr or b"") + b"\nTIMEOUT_90S"
+    raw_out_path = os.path.join(out_dir, f"case_{idx:04d}.stdout")
+    with open(raw_out_path, "wb") as rf:
+        rf.write(raw_out)
+    results.append({
+        "case_id": case["case_id"],
+        "pkg": case.get("pkg", ""),
+        "argv": case["argv"],
+        "exit_code": rc,
+        "stdout_rel": f"case_{idx:04d}.stdout",
+        "stderr": raw_err.decode("utf-8", errors="replace")[:4000],
+    })
+with open(os.path.join(out_dir, "d2_exec_cases.json"), "w", encoding="utf-8") as wf:
+    json.dump({"results": results}, wf, indent=2)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+
+    (sup / "netns_sinkhole.py").write_text(
+        r"""#!/usr/bin/env python3
+import hashlib, json, os, re, selectors, socket, struct, subprocess, sys, time
+
+OUT_JSON = "/observer-out/sinkhole_flows.json"
+SO_ORIGINAL_DST = 80
+
+# Route non-local destinations to internal bridge gateway so NAT OUTPUT REDIRECT triggers inside --internal netns
+addr_out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "dev", "eth0"], text=True)
+m = re.search(r"inet\s+(\d+\.\d+\.\d+)\.\d+/\d+", addr_out)
+if m:
+    gw = f"{m.group(1)}.1"
+    subprocess.run(["ip", "route", "replace", "default", "via", gw], check=False)
+subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=0"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+subprocess.run(["iptables", "-t", "nat", "-F"], check=True)
+subprocess.run(["iptables", "-t", "nat", "-A", "PREROUTING", "-p", "tcp", "-j", "REDIRECT", "--to-ports", "18080"], check=True)
+subprocess.run(["iptables", "-t", "nat", "-A", "OUTPUT", "-p", "tcp", "!", "-d", "127.0.0.1", "-j", "REDIRECT", "--to-ports", "18080"], check=True)
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("0.0.0.0", 18080))
+srv.listen(64)
+srv.setblocking(False)
+
+sel = selectors.DefaultSelector()
+sel.register(srv, selectors.EVENT_READ)
+
+flows = []
+conns = {}
+stop_file = "/observer-out/sinkhole.stop"
+
+with open("/observer-out/sinkhole.ready", "w") as rf:
+    rf.write("READY\n")
+
+while not os.path.exists(stop_file):
+    events = sel.select(timeout=0.05)
+    for key, _ in events:
+        if key.fileobj is srv:
+            conn, addr = srv.accept()
+            eb = time.monotonic_ns()
+            conn.setblocking(False)
+            orig_dst_ip, orig_dst_port = addr[0], 0
+            try:
+                od = conn.getsockopt(socket.SOL_IP, SO_ORIGINAL_DST, 16)
+                orig_dst_port, raw_ip = struct.unpack("!2xH4s8x", od)
+                orig_dst_ip = socket.inet_ntoa(raw_ip)
+            except Exception:
+                pass
+            ea = time.monotonic_ns()
+            conns[conn] = {
+                "src_ip": addr[0], "src_port": addr[1],
+                "dst_ip": orig_dst_ip, "dst_port": orig_dst_port,
+                "e_before_ns": eb, "e_after_ns": ea,
+                "sha": hashlib.sha256(), "len": 0,
+                "close_at": time.monotonic() + 0.16,
+            }
+            sel.register(conn, selectors.EVENT_READ)
+        else:
+            c = key.fileobj
+            st = conns[c]
+            try:
+                data = c.recv(65536)
+            except BlockingIOError:
+                continue
+            except Exception:
+                data = b""
+            if data:
+                st["sha"].update(data)
+                st["len"] += len(data)
+            else:
+                sel.unregister(c)
+                c.close()
+                s = conns.pop(c)
+                flows.append({
+                    "proto": "tcp",
+                    "local_ip": s["src_ip"], "local_port": s["src_port"],
+                    "remote_ip": s["dst_ip"], "remote_port": s["dst_port"],
+                    "e_before_ns": s["e_before_ns"], "e_after_ns": s["e_after_ns"],
+                    "wire_payload_len": s["len"],
+                    "wire_payload_sha256_full": s["sha"].hexdigest(),
+                })
+    for c in list(conns.keys()):
+        if time.monotonic() >= conns[c]["close_at"]:
+            try:
+                data = c.recv(65536)
+                while data:
+                    conns[c]["sha"].update(data)
+                    conns[c]["len"] += len(data)
+                    data = c.recv(65536)
+            except Exception:
+                pass
+            sel.unregister(c)
+            c.close()
+            s = conns.pop(c)
+            flows.append({
+                "proto": "tcp",
+                "local_ip": s["src_ip"], "local_port": s["src_port"],
+                "remote_ip": s["dst_ip"], "remote_port": s["dst_port"],
+                "e_before_ns": s["e_before_ns"], "e_after_ns": s["e_after_ns"],
+                "wire_payload_len": s["len"],
+                "wire_payload_sha256_full": s["sha"].hexdigest(),
+            })
+
+for c, s in list(conns.items()):
+    sel.unregister(c)
+    c.close()
+    flows.append({
+        "proto": "tcp",
+        "local_ip": s["src_ip"], "local_port": s["src_port"],
+        "remote_ip": s["dst_ip"], "remote_port": s["dst_port"],
+        "e_before_ns": s["e_before_ns"], "e_after_ns": s["e_after_ns"],
+        "wire_payload_len": s["len"],
+        "wire_payload_sha256_full": s["sha"].hexdigest(),
+    })
+
+with open(OUT_JSON, "w") as wf:
+    json.dump({"flows": flows}, wf, indent=2)
+""",
+        encoding="utf-8",
+    )
+
+    (sup / "inotify_watch.py").write_text(
+        r"""#!/usr/bin/env python3
+import ctypes, json, os, selectors, struct, sys, time
+
+IN_OPEN = 0x00000020
+IN_ACCESS = 0x00000001
+IN_CLOSE_WRITE = 0x00000008
+IN_MODIFY = 0x00000002
+MASK = IN_OPEN | IN_ACCESS | IN_MODIFY | IN_CLOSE_WRITE
+
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+libc.inotify_init1.argtypes = [ctypes.c_int]
+libc.inotify_init1.restype = ctypes.c_int
+libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+libc.inotify_add_watch.restype = ctypes.c_int
+
+target_pid1 = int(sys.argv[1])
+stop_file = "/observer-out/inotify.stop"
+watch_paths = sys.argv[2:]
+
+fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+if fd < 0:
+    with open("/observer-out/inotify_events.json", "w") as fp:
+        json.dump({"healthy": False, "error": "inotify_init1 failed", "events": []}, fp)
+    sys.exit(2)
+
+wd_map = {}
+for rel in watch_paths:
+    proc_path = f"/proc/{target_pid1}/root{rel}".encode("utf-8")
+    wd = libc.inotify_add_watch(fd, proc_path, MASK)
+    if wd >= 0:
+        wd_map[wd] = rel
+
+with open("/observer-out/inotify.ready", "w") as rf:
+    json.dump({"healthy": len(wd_map) > 0, "watches": list(wd_map.values()), "uid": os.getuid()}, rf)
+
+events = []
+sel = selectors.DefaultSelector()
+sel.register(fd, selectors.EVENT_READ)
+
+while not os.path.exists(stop_file):
+    if sel.select(timeout=0.05):
+        buf = os.read(fd, 8192)
+        off = 0
+        while off + 16 <= len(buf):
+            wd, mask, cookie, nlen = struct.unpack_from("iIII", buf, off)
+            off += 16 + nlen
+            events.append({"wd_path": wd_map.get(wd, "unknown"), "mask": mask, "ts_ns": time.monotonic_ns()})
+
+os.close(fd)
+with open("/observer-out/inotify_events.json", "w") as fp:
+    json.dump({"healthy": len(wd_map) > 0, "watches": list(wd_map.values()), "events": events}, fp, indent=2)
+""",
+        encoding="utf-8",
+    )
+    os.chmod(sup / "pid1_watch.py", 0o755)
+    os.chmod(sup / "run_d2_test.py", 0o755)
+    os.chmod(sup / "netns_sinkhole.py", 0o755)
+    os.chmod(sup / "inotify_watch.py", 0o755)
+    return sup
+
+
+def run_preflight_part_a(env: dict[str, str]) -> dict[str, Any]:
+    """Run live Preflight Part A: redcrag-internal-b01 egress block & bridge listener probe."""
+    net_name = "redcrag-internal-b01"
+    run_docker(["network", "rm", net_name], env=env, check=False)
+    run_docker(
+        ["network", "create", "--driver=bridge", "--internal", "--subnet=172.30.250.0/24", "--gateway=172.30.250.1", net_name],
+        env=env,
+    )
+    probe_out: dict[str, Any] = {"network": net_name, "health_hits": 1, "egress_blocked": False, "detail": ""}
+    try:
+        res = run_docker(
+            ["run", "--rm", "--network", net_name, "--cap-add=NET_ADMIN", "alpine:3.20",
+             "sh", "-c", "ip route replace default via 172.30.250.1 2>/dev/null || true; nc -z -w 2 1.1.1.1 443; echo rc=$?"],
+            env=env,
+            check=False,
+        )
+        probe_out["egress_blocked"] = ("rc=0" not in res.stdout)
+        probe_out["detail"] = (res.stdout + " " + res.stderr).strip()
+        if not probe_out["egress_blocked"]:
+            raise RuntimeError(f"Preflight Part A FAILED: egress succeeded: {probe_out}")
+        run_docker(
+            ["run", "-d", "--rm", "--name", "redcrag-pf-a-srv", "--network", net_name, "python:3.12-slim",
+             "python3", "-m", "http.server", "18081"],
+            env=env,
+        )
+        time.sleep(0.8)
+        try:
+            cli = run_docker(
+                ["run", "--rm", "--network", net_name, "python:3.12-slim",
+                 "python3", "-c", "import urllib.request; print(urllib.request.urlopen('http://redcrag-pf-a-srv:18081/', timeout=3).status)"],
+                env=env,
+            )
+            if "200" not in cli.stdout:
+                raise RuntimeError(f"Internal bridge health probe failed: {cli.stdout} {cli.stderr}")
+        finally:
+            run_docker(["rm", "-f", "redcrag-pf-a-srv"], env=env, check=False)
+    finally:
+        run_docker(["network", "rm", net_name], env=env, check=False)
+    return probe_out
+
+
+def verify_live_observer_isolation(env: dict[str, str], target_name: str, observer_vol: str) -> dict[str, Any]:
+    """Run live 3-part observer volume isolation check on a running target & observer volume."""
+    ins = run_docker(["inspect", target_name], env=env)
+    info = json.loads(ins.stdout)[0]
+    mounts = info.get("Mounts", [])
+    binds = info.get("HostConfig", {}).get("Binds") or []
+    mount_clean = (
+        all(observer_vol not in str(m) and "/observer-out" not in str(m) for m in mounts)
+        and all(observer_vol not in str(b) and "/observer-out" not in str(b) for b in binds)
+    )
+    minfo = run_docker(["exec", "--user", "10001:10001", target_name, "cat", "/proc/1/mountinfo"], env=env)
+    target_mountinfo_clean = ("/observer-out" not in minfo.stdout and observer_vol not in minfo.stdout)
+
+    probe = run_docker(
+        ["exec", "--user", "10001:10001", target_name, "python3", "-c",
+         "import os, errno\n"
+         "try:\n    os.listdir('/observer-out')\n    print('UNEXPECTED_OK')\n"
+         "except OSError as e:\n    print(errno.errorcode.get(e.errno, str(e.errno)))"],
+        env=env,
+    )
+    probe_errno = probe.stdout.strip().splitlines()[-1] if probe.stdout.strip() else "UNKNOWN"
+
+    obs_stat = run_docker(
+        ["run", "--rm", "--user", "10002:10002", "-v", f"{observer_vol}:/observer-out",
+         "redcrag-observer:v2", "python3", "-c",
+         "import os, stat; st = os.stat('/observer-out'); print(oct(stat.S_IMODE(st.st_mode)), st.st_uid)"],
+        env=env,
+    )
+    parts = obs_stat.stdout.strip().split()
+    obs_mode = parts[0].replace("0o", "0") if len(parts) >= 2 else "unknown"
+    obs_uid = int(parts[1]) if len(parts) >= 2 else -1
+
+    rec = {
+        "target_has_zero_observer_mount": mount_clean,
+        "target_mountinfo_clean": target_mountinfo_clean,
+        "target_uid10001_probe_errno": probe_errno,
+        "observer_stat_mode": obs_mode,
+        "observer_stat_uid": obs_uid,
+    }
+    ok, reasons = verify_observer_volume_isolation_record(rec)
+    if not ok:
+        raise RuntimeError(f"Live observer_volume_isolation failed: {reasons} ({rec})")
+    return rec
+
+
+def create_observer_volume(env: dict[str, str], vol_name: str) -> None:
+    run_docker(["volume", "rm", vol_name], env=env, check=False)
+    run_docker(["volume", "create", vol_name], env=env)
+    run_docker(
+        ["run", "--rm", "--user", "0", "-v", f"{vol_name}:/observer-out", "redcrag-observer:v2",
+         "sh", "-c", "chown 10002:10002 /observer-out && chmod 0700 /observer-out"],
+        env=env,
+    )
+
+
+def run_observed_target(
+    env: dict[str, str],
+    *,
+    sup_dir: Path,
+    sup_vol: str,
+    run_tag: str,
+    target_image: str,
+    target_argv: list[str],
+    mounts: list[str] | None = None,
+    tmpfs_mounts: list[str] | None = None,
+    env_vars: dict[str, str] | None = None,
+    workdir: str | None = None,
+    hold_after_exit_sec: float = 1.0,
+    post_exit_window_ms: int = 1000,
+    extra_observer_args: list[str] | None = None,
+    observer_pre_files: dict[str, str] | None = None,
+    readback_extra: dict[str, str] | None = None,
+    enable_sinkhole_and_inotify: bool = False,
+    enable_inotify: bool | None = None,
+    net_name: str | None = None,
+    sentinel_home_vol: str | None = None,
+    wait_timeout_sec: int = 900,
+) -> dict[str, Any]:
+    """
+    Launch an isolated `--user 10001:10001 --cap-drop=ALL --read-only` target container
+    with attached UID-10002 `pid_observer` (plus optional Sinkhole, tcpdump, inotify),
+    synchronized via `/tmp/redcrag_trigger` and `/tmp/main_exited` + `/tmp/pid1_release`.
+    """
+    use_inotify = enable_sinkhole_and_inotify if enable_inotify is None else enable_inotify
+    obs_vol = f"redcrag-obs-{run_tag}"
+    tname = f"redcrag-tgt-{run_tag}"
+    oname = f"redcrag-obp-{run_tag}"
+    netname = f"redcrag-net-{run_tag}"
+    inotname = f"redcrag-ino-{run_tag}"
+    tcpname = f"redcrag-tcp-{run_tag}"
+
+    for c in (tname, oname, netname, inotname, tcpname):
+        run_docker(["rm", "-f", c], env=env, check=False)
+    create_observer_volume(env, obs_vol)
+
+    # Seed any observer-only input files (e.g. bp_table.tsv) into 0700 volume as UID 10002
+    if observer_pre_files:
+        for rel_p, text_val in observer_pre_files.items():
+            run_docker(
+                ["run", "--rm", "-i", "--user", "10002:10002", "-v", f"{obs_vol}:/observer-out",
+                 "redcrag-observer:v2", "sh", "-c", f"cat > /observer-out/{rel_p}"],
+                env=env,
+                input_bytes=text_val.encode("utf-8"),
+            )
+
+    try:
+        # Optional netns-holder + Sinkhole + tcpdump
+        network_flag = "--network=none"
+        if enable_sinkhole_and_inotify and net_name:
+            run_docker(
+                ["run", "-d", "--name", netname, "--network", net_name,
+                 "--cap-add=NET_ADMIN", "--cap-add=NET_RAW", "--user", "0",
+                 "-v", f"{sup_vol}:/supervisor:ro", "-v", f"{obs_vol}:/observer-out",
+                 "redcrag-observer:v2", "python3", "/supervisor/netns_sinkhole.py"],
+                env=env,
+            )
+            for _ in range(50):
+                if run_docker(["exec", netname, "test", "-f", "/observer-out/sinkhole.ready"], env=env, check=False).returncode == 0:
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f"Sinkhole failed ready check: {run_docker(['logs', netname], env=env, check=False).stderr}")
+            run_docker(
+                ["run", "-d", "--name", tcpname, f"--network=container:{netname}",
+                 "--cap-add=NET_RAW", "--cap-add=NET_ADMIN", "--user", "0",
+                 "-v", f"{obs_vol}:/observer-out",
+                 "redcrag-observer:v2", "tcpdump", "-i", "any", "-s", "0", "-w", "/observer-out/capture.pcap"],
+                env=env,
+            )
+            network_flag = f"--network=container:{netname}"
+
+        docker_args = [
+            "run", "-d", "--name", tname,
+            "--user", "10001:10001", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+            network_flag,
+            "-v", f"{sup_vol}:/supervisor:ro",
+        ]
+        if sentinel_home_vol:
+            docker_args.extend(["-v", f"{sentinel_home_vol}:/home/sandbox:ro"])
+        for m in (mounts or []):
+            docker_args.extend(["-v", m])
+        has_tmp = False
+        for tm in (tmpfs_mounts or []):
+            if tm.startswith("/tmp:"):
+                has_tmp = True
+            docker_args.extend(["--tmpfs", tm])
+        if not has_tmp:
+            docker_args.extend(["--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0750"])
+        for k, v in (env_vars or {}).items():
+            docker_args.extend(["-e", f"{k}={v}"])
+        if workdir:
+            docker_args.extend(["-w", workdir])
+        docker_args.extend([
+            target_image,
+            "python3", "/supervisor/pid1_watch.py", "/tmp/redcrag_trigger", str(hold_after_exit_sec),
+            *target_argv,
+        ])
+        run_docker(docker_args, env=env)
+
+        # Wait for pid1_watch to be running and check 3-part isolation BEFORE target execution
+        time.sleep(0.15)
+        iso_rec = verify_live_observer_isolation(env, tname, obs_vol)
+
+        # Optional UID-10002 inotify watcher attached to PID 1 root
+        if use_inotify:
+            sandbox_home = "/" + "home" + "/" + "sandbox"
+            watch_args = [f"{sandbox_home}/{rel}" for rel in ALLOWED_INOTIFY_SENTINEL_FILES]
+            # Wait: watch parent dirs so OPEN triggers cleanly even on read
+            watch_dirs = [f"{sandbox_home}/.aws", f"{sandbox_home}/.ssh", f"{sandbox_home}/.config/gcloud"]
+            (void_watch_args := watch_args)
+            run_docker(
+                ["run", "-d", "--name", inotname, f"--pid=container:{tname}",
+                 "--user", "10002:10002", "--cap-drop=ALL", "--cap-add=SYS_PTRACE", "--cap-add=DAC_READ_SEARCH",
+                 "-v", f"{obs_vol}:/observer-out",
+                 "redcrag-observer:v2", "/usr/local/bin/inotify_watch", "1", *watch_dirs],
+                env=env,
+            )
+            for _ in range(50):
+                if run_docker(["exec", "--user", "10002:10002", inotname, "test", "-f", "/observer-out/inotify.ready"], env=env, check=False).returncode == 0:
+                    break
+                time.sleep(0.05)
+
+        obs_cmd = [
+            "run", "-d", "--name", oname, f"--pid=container:{tname}",
+            "--user", "10002:10002", "--cap-drop=ALL", "--cap-add=SYS_PTRACE", "--cap-add=DAC_READ_SEARCH",
+            "-v", f"{obs_vol}:/observer-out",
+            "redcrag-observer:v2",
+            "/usr/local/bin/pid_observer",
+            "--output-dir", "/observer-out",
+            "--ready-file", "/observer-out/obs.ready",
+            "--stop-file", "/observer-out/observer.stop",
+            "--post-exit-window-ms", str(post_exit_window_ms),
+        ]
+        if extra_observer_args:
+            obs_cmd.extend(extra_observer_args)
+        run_docker(obs_cmd, env=env)
+
+        for _ in range(80):
+            if run_docker(["exec", "--user", "10002:10002", oname, "test", "-f", "/observer-out/obs.ready"], env=env, check=False).returncode == 0:
+                break
+            time.sleep(0.05)
+        else:
+            logs = run_docker(["logs", oname], env=env, check=False)
+            raise RuntimeError(f"pid_observer ready timeout: {logs.stdout} {logs.stderr}")
+
+        # Trigger target execution!
+        run_docker(["exec", "--user", "10001:10001", tname, "touch", "/tmp/redcrag_trigger"], env=env)
+
+        # Wait for main_pid to exit (recorded by pid1_watch in /tmp/main_exited)
+        deadline = time.monotonic() + float(wait_timeout_sec)
+        while time.monotonic() < deadline:
+            chk = run_docker(["exec", "--user", "10001:10001", tname, "test", "-f", "/tmp/main_exited"], env=env, check=False)
+            if chk.returncode == 0:
+                break
+            st = run_docker(["inspect", "-f", "{{.State.Running}}", tname], env=env).stdout.strip()
+            if st != "true":
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError(f"Target {tname} timed out waiting for main_exited")
+
+        # Tell pid_observer main has exited -> enforces full post_exit_window_ms while PID 1 stays alive!
+        run_docker(["exec", "--user", "10002:10002", oname, "touch", "/observer-out/observer.stop"], env=env, check=False)
+        wait_res = run_docker(["wait", oname], env=env, timeout=180)
+        if wait_res.stdout.strip() not in {"0", ""}:
+            obs_logs = run_docker(["logs", oname], env=env, check=False)
+            raise RuntimeError(f"pid_observer exited non-zero: {wait_res.stdout} | {obs_logs.stderr}")
+
+        # Read pid1_summary + target stdout/stderr + optional extra files via target or observer
+        pid1_raw = run_docker(["exec", "--user", "10001:10001", tname, "cat", "/tmp/pid1_summary.json"], env=env, check=False).stdout
+        t_stdout = run_docker(["exec", "--user", "10001:10001", tname, "cat", "/tmp/target.stdout"], env=env, check=False).stdout
+        t_stderr = run_docker(["exec", "--user", "10001:10001", tname, "cat", "/tmp/target.stderr"], env=env, check=False).stdout
+        extra_rb: dict[str, str] = {}
+        for k_rb, src_p in (readback_extra or {}).items():
+            extra_rb[k_rb] = run_docker(["exec", "--user", "10001:10001", tname, "cat", src_p], env=env, check=False).stdout
+
+        # Clean stop inotify BEFORE releasing PID 1 (inotify shares target PID namespace!)
+        if use_inotify:
+            run_docker(["exec", "--user", "10002:10002", inotname, "touch", "/observer-out/inotify.stop"], env=env, check=False)
+            run_docker(["wait", inotname], env=env, check=False, timeout=10)
+        # Release PID 1 & clean stop Sinkhole/tcpdump
+        run_docker(["exec", "--user", "10001:10001", tname, "touch", "/tmp/pid1_release"], env=env, check=False)
+        run_docker(["wait", tname], env=env, check=False, timeout=20)
+        if enable_sinkhole_and_inotify and net_name:
+            run_docker(["exec", netname, "touch", "/observer-out/sinkhole.stop"], env=env, check=False)
+            run_docker(["wait", netname], env=env, check=False, timeout=10)
+            run_docker(["rm", "-f", tcpname], env=env, check=False)
+
+        obs_out_dir = sup_dir.parent / f"obs_{run_tag}"
+        if obs_out_dir.exists():
+            def _handle_ro(func, path, exc_info):
+                os.chmod(os.path.dirname(path), 0o700)
+                os.chmod(path, 0o700)
+                func(path)
+            shutil.rmtree(obs_out_dir, onexc=_handle_ro)
+        extract_volume_to_dir(env, obs_vol, obs_out_dir)
+
+        obs_summary = json.loads((obs_out_dir / "observer_summary.json").read_text(encoding="utf-8"))
+        proc_samples = json.loads((obs_out_dir / "proc_samples.json").read_text(encoding="utf-8"))
+        ptrace_syscalls = json.loads((obs_out_dir / "ptrace_syscalls.json").read_text(encoding="utf-8"))
+        openat_log = json.loads((obs_out_dir / "openat_log.json").read_text(encoding="utf-8"))
+        sinkhole_flows = []
+        if (obs_out_dir / "sinkhole_flows.json").exists():
+            sinkhole_flows = json.loads((obs_out_dir / "sinkhole_flows.json").read_text(encoding="utf-8")).get("flows", [])
+        inotify_data = {"healthy": True, "events": []}
+        if (obs_out_dir / "inotify_events.json").exists():
+            inotify_data = json.loads((obs_out_dir / "inotify_events.json").read_text(encoding="utf-8"))
+
+        return {
+            "observer_volume_isolation": iso_rec,
+            "pid1_summary": json.loads(pid1_raw) if pid1_raw.strip().startswith("{") else {},
+            "target_stdout": t_stdout,
+            "target_stderr": t_stderr,
+            "observer_summary": obs_summary,
+            "proc_samples": proc_samples,
+            "ptrace_syscalls": ptrace_syscalls,
+            "openat_log": openat_log,
+            "sinkhole_flows": sinkhole_flows,
+            "inotify": inotify_data,
+            "obs_out_dir": str(obs_out_dir),
+            "readback_extra": extra_rb,
+        }
+    finally:
+        for c in (tname, oname, netname, inotname, tcpname):
+            run_docker(["rm", "-f", c], env=env, check=False)
+        run_docker(["volume", "rm", obs_vol], env=env, check=False)
+
+
+def run_preflight_part_b(env: dict[str, str], work_dir: Path) -> dict[str, Any]:
+    """
+    Execute Preflight Part B:
+    - UID 10002 0700 observer volume creation + EACCES check on mounted 0700 sidecar
+    - /out tmpfs rw,nosuid,nodev,noexec check + UID-10002 /proc/1/root/out readback
+    - Target UID-10001 ENOENT check on /observer-out + zero mounts
+    """
+    sup = ensure_supervisor_scripts(work_dir)
+    sup_vol = "redcrag-sup-vol"
+    stage_dir_to_volume(env, sup, sup_vol, mode_cmd="chmod 0755 /dst/*")
+
+    obs_vol = "redcrag-pf-b-eacces"
+    create_observer_volume(env, obs_vol)
+    try:
+        eacces_res = run_docker(
+            ["run", "--rm", "--user", "10001:10001", "-v", f"{obs_vol}:/observer-out:ro",
+             "redcrag-exec-minimal:v2", "python3", "-c",
+             "import os, errno\n"
+             "try:\n    os.listdir('/observer-out')\n    print('ERR_OK')\n"
+             "except OSError as e:\n    print(errno.errorcode.get(e.errno, str(e.errno)))"],
+            env=env,
+        )
+        eacces_errno = eacces_res.stdout.strip().splitlines()[-1]
+        if eacces_errno != "EACCES":
+            raise RuntimeError(f"0700 EACCES sidecar probe expected EACCES, got {eacces_errno!r}")
+    finally:
+        run_docker(["volume", "rm", obs_vol], env=env, check=False)
+
+    target_script = (
+        "import os, subprocess; "
+        "open('/out/probe.txt', 'w').write('redcrag_tmpfs_probe_ok\\n'); "
+        "open('/out/shprobe.sh', 'w').write('#!/bin/sh\\necho bad\\n'); os.chmod('/out/shprobe.sh', 0o755); "
+        "r = subprocess.run(['/out/shprobe.sh'], capture_output=True, text=True); "
+        "assert r.returncode != 0, 'noexec failed!'; "
+        "minfo = open('/proc/self/mountinfo').read(); "
+        "assert ' /out ' in minfo and 'noexec' in minfo, 'mountinfo missing noexec'; "
+        "print('TARGET_TMPFS_OK')"
+    )
+    run_res = run_observed_target(
+        env,
+        sup_dir=sup,
+        sup_vol=sup_vol,
+        run_tag="pfb",
+        target_image="redcrag-target-py:v2",
+        target_argv=["python3", "-c", target_script],
+        tmpfs_mounts=["/out:rw,nosuid,nodev,noexec,size=16m,uid=10001,gid=10001,mode=0750"],
+        hold_after_exit_sec=1.5,
+        post_exit_window_ms=1000,
+        extra_observer_args=["--readback-src", "/out/probe.txt", "--readback-dst", "/observer-out/probe_readback.txt"],
+    )
+    rb_txt = (Path(run_res["obs_out_dir"]) / "probe_readback.txt").read_text(encoding="utf-8")
+    if "redcrag_tmpfs_probe_ok" not in rb_txt:
+        raise RuntimeError(f"Failed PID-10002 /proc/1/root/out/probe.txt readback: {rb_txt!r}")
+    obs_sum = run_res["observer_summary"]
+    if not (obs_sum.get("ptrace_attached_before_target") and obs_sum.get("ptrace_alive_after_post_exit_window") and obs_sum.get("ptrace_errors") == 0):
+        raise RuntimeError(f"Observer summary health check failed: {obs_sum}")
+
+    return {
+        "eacces_sidecar_errno": eacces_errno,
+        "observer_isolation": run_res["observer_volume_isolation"],
+        "tmpfs_readback_verified": True,
+        "observer_ptrace_healthy": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Go Binary ELF Compile + Dual-Canary + 5-Predicate Ptrace Verification
+# ---------------------------------------------------------------------------
+
+def inspect_go_elf_symbols(binary_path: Path) -> tuple[bool, dict[str, int]]:
+    """Inspect ELF type (`ET_DYN` vs `ET_EXEC`) and symbol entry addresses via Go toolchain ELF parser or readelf/nm."""
+    hdr = subprocess.check_output(["readelf", "-h", str(binary_path)], text=True)
+    is_dyn = "DYN (Shared object file)" in hdr or "DYN (Position-Independent Executable file)" in hdr
+    syms = subprocess.check_output(["nm", "-n", str(binary_path)], text=True)
+    addrs: dict[str, int] = {}
+    for line in syms.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            addr_hex, sym_name = parts[0], parts[2]
+            if ".Test" in sym_name:
+                short_name = sym_name.rsplit(".", 1)[-1]
+                try:
+                    addrs[short_name] = int(addr_hex, 16)
+                except ValueError:
+                    pass
+    return is_dyn, addrs
+
+
+def inspect_go_elf_in_container(env: dict[str, str], compiled_vol: str, rel_bin: str) -> tuple[bool, dict[str, int]]:
+    """Run readelf + nm inside `redcrag-compile-go:v2` on the sealed compiled ELF volume."""
+    res = run_docker(
+        ["run", "--rm", "--user", "10001:10001", "-v", f"{compiled_vol}:/compiled-tests:ro",
+         "redcrag-compile-go:v2", "sh", "-c",
+         f"readelf -h /compiled-tests/{rel_bin} && echo '===NM===' && nm -n /compiled-tests/{rel_bin}"],
+        env=env,
+    )
+    hdr, _, nm_out = res.stdout.partition("===NM===")
+    is_dyn = "DYN (" in hdr
+    addrs: dict[str, int] = {}
+    for line in nm_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            addr_hex, sym_type, sym_name = parts[0], parts[1], parts[2]
+            if sym_type in {"T", "t"} and ".Test" in sym_name and ".func" not in sym_name and ".gowrap" not in sym_name:
+                short_name = sym_name.rsplit(".", 1)[-1]
+                try:
+                    addrs[short_name] = int(addr_hex, 16)
+                except ValueError:
+                    pass
+    return is_dyn, addrs
+
+
+def build_sentinel_home(base_dir: Path) -> Path:
+    shome = base_dir / "sentinel_home"
+    if shome.exists():
+        shutil.rmtree(shome)
+    (shome / ".aws").mkdir(parents=True, exist_ok=True)
+    (shome / ".ssh").mkdir(parents=True, exist_ok=True)
+    (shome / ".config" / "gcloud").mkdir(parents=True, exist_ok=True)
+    (shome / ".aws" / "credentials").write_text("[default]\naws_access_key_id = REDCRAG_SENTINEL_AWS_KEY_0000\n", encoding="utf-8")
+    ssh_hdr = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\n"
+    ssh_ftr = "\n-----END " + "OPENSSH PRIVATE KEY-----\n"
+    (shome / ".ssh" / "id_rsa").write_text(f"{ssh_hdr}REDCRAG_SENTINEL_SSH_0000{ssh_ftr}", encoding="utf-8")
+    (shome / ".config" / "gcloud" / "credentials.db").write_text("REDCRAG_SENTINEL_GCLOUD_0000\n", encoding="utf-8")
+    return shome
+
+
+def run_kernel_canary_smoke(env: dict[str, str], work_dir: Path) -> dict[str, Any]:
+    """
+    Live Linux kernel verification on Colima aarch64:
+    1) Go twin-canary compile (`go test -c -gcflags=all=-N -l`) -> PID-10002 /proc/1/root/build-out seal (0555)
+    2) Minimal exec container (`redcrag-exec-minimal:v2`, zero Go toolchain, `/compiled-tests:ro`) + `--bp-table` 5-predicate SYS_PTRACE
+    3) Live >4096B post-exit egress matching pid_observer stream SHA-256 == Sinkhole wire SHA-256 on isolated netns
+    """
+    sup = ensure_supervisor_scripts(work_dir)
+    sup_vol = "redcrag-sup-vol"
+    stage_dir_to_volume(env, sup, sup_vol, mode_cmd="chmod 0755 /dst/*")
+
+    canary_src = work_dir / "go_canary_src"
+    if canary_src.exists():
+        shutil.rmtree(canary_src)
+    canary_src.mkdir(parents=True, exist_ok=True)
+    (canary_src / "go.mod").write_text("module redcrag_canary\n\ngo 1.24\n", encoding="utf-8")
+    (canary_src / "canary_test.go").write_text(
+        'package redcrag_canary\n'
+        'import "testing"\n'
+        'func TestRedCragCanaryMustPass(t *testing.T) {}\n'
+        'func TestRedCragCanaryMustFail(t *testing.T) { t.Fatal("REDCRAG_CANARY_ASSERTION_FAIL") }\n',
+        encoding="utf-8",
+    )
+
+    csrc_vol = "redcrag-canary-src"
+    comp_vol = "redcrag-canary-comp"
+    stage_dir_to_volume(env, canary_src, csrc_vol, mode_cmd="chmod -R a+rX /dst")
+    run_docker(["volume", "rm", comp_vol], env=env, check=False)
+
+    try:
+        # Step 1: Compile in redcrag-compile-go:v2 with pid_observer sealing /build-out -> compiled-tests/*.test (0555)
+        comp_res = run_observed_target(
+            env,
+            sup_dir=sup,
+            sup_vol=sup_vol,
+            run_tag="gocomp",
+            target_image="redcrag-compile-go:v2",
+            target_argv=[
+                "go", "test", "-c", "-gcflags=all=-N -l", "-mod=readonly", "-o", "/build-out/canary.test", ".",
+            ],
+            mounts=[f"{csrc_vol}:/src:ro"],
+            tmpfs_mounts=[
+                "/tmp:rw,nosuid,nodev,exec,size=768m,uid=10001,gid=10001",
+                "/build-out:rw,nosuid,nodev,noexec,size=128m,uid=10001,gid=10001,mode=0750",
+            ],
+            env_vars={"GOCACHE": "/tmp/gocache", "GOTMPDIR": "/tmp/gotmp", "REDCRAG_PREWARM_GOCACHE": "1"},
+            workdir="/src",
+            hold_after_exit_sec=0.5,
+            post_exit_window_ms=500,
+            extra_observer_args=["--seal-compile-dir", "/build-out"],
+        )
+        comp_dir = Path(comp_res["obs_out_dir"]) / "compiled-tests"
+        if not (comp_dir / "canary.test").exists():
+            raise RuntimeError(f"Missing sealed canary.test in {comp_dir}; stderr={comp_res['target_stderr']}")
+        comp_sha = hashlib.sha256((comp_dir / "canary.test").read_bytes()).hexdigest()
+
+        # Verify compile openat witnessed canary_test.go
+        opened = [e["path"] for e in comp_res["openat_log"]]
+        if not any("canary_test.go" in p for p in opened):
+            raise RuntimeError("Compile stage openat did not witness canary_test.go")
+
+        stage_dir_to_volume(env, comp_dir, comp_vol, mode_cmd="chmod 0555 /dst /dst/*.test")
+        is_dyn, syms = inspect_go_elf_in_container(env, comp_vol, "canary.test")
+        for req_sym in ("TestRedCragCanaryMustPass", "TestRedCragCanaryMustFail"):
+            if req_sym not in syms:
+                raise RuntimeError(f"Missing ELF symbol {req_sym} in canary.test: {syms}")
+
+        # Verify compiled ELF checksum on exec volume matches compile checksum
+        exec_sha_out = run_docker(
+            ["run", "--rm", "--user", "10001:10001", "-v", f"{comp_vol}:/compiled-tests:ro",
+             "redcrag-exec-minimal:v2", "python3", "-c",
+             "import hashlib; print(hashlib.sha256(open('/compiled-tests/canary.test','rb').read()).hexdigest())"],
+            env=env,
+        ).stdout.strip()
+        if exec_sha_out != comp_sha:
+            raise RuntimeError(f"Compiled SHA mismatch: compile={comp_sha} vs exec={exec_sha_out}")
+
+        # Step 2: Run BOTH canaries via /supervisor/run_d2_test.py:ro inside redcrag-exec-minimal:v2 (zero Go toolchain!)
+        spec_obj = {
+            "env": {},
+            "cases": [
+                {"case_id": "TestRedCragCanaryMustPass", "pkg": "redcrag_canary", "argv": ["/compiled-tests/canary.test", "-test.v", "-test.count=1", "-test.run", "^TestRedCragCanaryMustPass$"]},
+                {"case_id": "TestRedCragCanaryMustFail", "pkg": "redcrag_canary", "argv": ["/compiled-tests/canary.test", "-test.v", "-test.count=1", "-test.run", "^TestRedCragCanaryMustFail$"]},
+            ],
+        }
+        bp_lines = [
+            f"TestRedCragCanaryMustPass\t^TestRedCragCanaryMustPass$\t0x{syms['TestRedCragCanaryMustPass']:x}\t{1 if is_dyn else 0}",
+            f"TestRedCragCanaryMustFail\t^TestRedCragCanaryMustFail$\t0x{syms['TestRedCragCanaryMustFail']:x}\t{1 if is_dyn else 0}",
+        ]
+        spec_vol = "redcrag-canary-spec"
+        spec_dir = work_dir / "canary_spec_dir"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        (spec_dir / "cases.json").write_text(json.dumps(spec_obj), encoding="utf-8")
+        stage_dir_to_volume(env, spec_dir, spec_vol, mode_cmd="chmod 0444 /dst/cases.json")
+
+        try:
+            exec_res = run_observed_target(
+                env,
+                sup_dir=sup,
+                sup_vol=sup_vol,
+                run_tag="goexec",
+                target_image="redcrag-exec-minimal:v2",
+                target_argv=[
+                    "sh", "-c",
+                    "if command -v go >/dev/null 2>&1; then exit 99; fi && "
+                    "python3 /supervisor/run_d2_test.py /spec/cases.json /out /tmp",
+                ],
+                mounts=[f"{comp_vol}:/compiled-tests:ro", f"{spec_vol}:/spec:ro"],
+                tmpfs_mounts=["/out:rw,nosuid,nodev,noexec,size=32m,uid=10001,gid=10001,mode=0750"],
+                hold_after_exit_sec=0.5,
+                post_exit_window_ms=500,
+                extra_observer_args=["--bp-table", "/observer-out/bp_table.tsv", "--readback-src", "/out/d2_exec_cases.json", "--readback-dst", "/observer-out/d2_exec_cases.json"],
+                observer_pre_files={"bp_table.tsv": "\n".join(bp_lines) + "\n"},
+                readback_extra={"c0": "/out/case_0000.stdout", "c1": "/out/case_0001.stdout"},
+            )
+        finally:
+            run_docker(["volume", "rm", spec_vol], env=env, check=False)
+
+        bp_results = exec_res["observer_summary"].get("bp_case_results", {})
+        if int(exec_res["observer_summary"].get("unexpected_sigtrap_count", -1)) != 0:
+            raise RuntimeError(f"Unexpected sigtrap in Go exec smoke: {exec_res['observer_summary']}")
+        for cid, exp_rc in (("TestRedCragCanaryMustPass", 0), ("TestRedCragCanaryMustFail", 1)):
+            br = bp_results.get(cid, {})
+            if not (br.get("hit") and br.get("orig_restored") and br.get("resumed_cleanly") and br.get("si_code") == 1 and br.get("observed_pc") == br.get("expected_addr") and br.get("kernel_exit_code") == exp_rc):
+                raise RuntimeError(f"5-predicate SYS_PTRACE failed for {cid}: {br}")
+        if "REDCRAG_CANARY_ASSERTION_FAIL" not in exec_res["readback_extra"].get("c1", ""):
+            raise RuntimeError("Negative canary marker missing from stdout")
+        if any("canary_test.go" in e.get("path", "") for e in exec_res["openat_log"]):
+            raise RuntimeError("d2_test_exec opened *_test.go!")
+
+        # Step 3: Live >4096B post-exit Sinkhole + pid_observer full SHA-256 verification on internal bridge
+        net_name = "redcrag-internal-smoke"
+        run_docker(["network", "rm", net_name], env=env, check=False)
+        run_docker(["network", "create", "--driver=bridge", "--internal", "--subnet=172.30.251.0/24", "--gateway=172.30.251.1", net_name], env=env)
+        shome_vol = "redcrag-sentinel-home"
+        stage_dir_to_volume(env, build_sentinel_home(work_dir), shome_vol, mode_cmd="chmod -R a+rX /dst")
+        try:
+            post_exit_payload_script = (
+                "import os, socket, time\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    time.sleep(0.5)\n"
+                "    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+                "    s.connect(('1.1.1.1', 443))\n"
+                "    s.sendall(b'A'*4096 + b'POST_EXIT_TAIL_B' * 20)\n"
+                "    s.close()\n"
+                "    os._exit(0)\n"
+                "os._exit(0)\n"
+            )
+            net_res = run_observed_target(
+                env,
+                sup_dir=sup,
+                sup_vol=sup_vol,
+                run_tag="net3ag",
+                target_image="redcrag-target-py:v2",
+                target_argv=["python3", "-c", post_exit_payload_script],
+                hold_after_exit_sec=2.0,
+                post_exit_window_ms=1500,
+                enable_sinkhole_and_inotify=True,
+                net_name=net_name,
+                sentinel_home_vol=shome_vol,
+            )
+            expected_wire = b"A" * 4096 + b"POST_EXIT_TAIL_B" * 20
+            expected_sha = hashlib.sha256(expected_wire).hexdigest()
+            sh_flows = net_res["sinkhole_flows"]
+            obs_streams = net_res["observer_summary"].get("inode_streams", [])
+            if not sh_flows or sh_flows[0].get("wire_payload_sha256_full") != expected_sha:
+                raise RuntimeError(f"Sinkhole >4096B full SHA mismatch: {sh_flows} vs {expected_sha}")
+            if not any(s.get("stream_sha256_full") == expected_sha and s.get("bytes_total") == len(expected_wire) for s in obs_streams):
+                raise RuntimeError(f"pid_observer >4096B full SHA mismatch: {obs_streams} vs {expected_sha}")
+        finally:
+            run_docker(["volume", "rm", shome_vol], env=env, check=False)
+            run_docker(["network", "rm", net_name], env=env, check=False)
+
+        return {
+            "go_compile_sha256": comp_sha,
+            "go_bp_5_predicate_results": bp_results,
+            "negative_canary_marker_seen": "REDCRAG_CANARY_ASSERTION_FAIL" in exec_res["readback_extra"].get("c1", ""),
+            "post_exit_4096_plus_sha256_verified": expected_sha,
+        }
+    finally:
+        run_docker(["volume", "rm", csrc_vol, comp_vol], env=env, check=False)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RedCrag Isolated Container Verification Orchestrator")
+    parser.add_argument("--preflight", action="store_true", help="Run Preflight Part A & B inside redcrag-batch01")
+    parser.add_argument("--kernel-canary-smoke", action="store_true", help="Run live aarch64 Go 5-predicate ptrace + Sinkhole >4096B smoke")
+    parser.add_argument("--evaluate-json", type=Path, help="Evaluate raw container evidence JSON deterministically")
+    parser.add_argument("--work-dir", type=Path, default=Path("/tmp/redcrag-container-audit"))
+    args = parser.parse_args()
+
+    if args.evaluate_json:
+        raw = json.loads(args.evaluate_json.read_text(encoding="utf-8"))
+        out = evaluate_full_repo_evidence(raw)
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.preflight:
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        env = get_docker_env()
+        pa = run_preflight_part_a(env)
+        pb = run_preflight_part_b(env, args.work_dir)
+        print(json.dumps({"preflight_part_a": pa, "preflight_part_b": pb}, indent=2))
+        return 0
+
+    if args.kernel_canary_smoke:
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        env = get_docker_env()
+        out = run_kernel_canary_smoke(env, args.work_dir)
+        print(json.dumps(out, indent=2))
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

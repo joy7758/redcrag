@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0",
+  "site_origin": "https://redcrag.cn",
+  "entries": {
+    "fzf": {
+      "repo": "junegunn/fzf",
+      "badge_dest_rel_path": "ratings/badges/fzf.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/junegunn-fzf.svg"
+      ]
+    },
+    "llm": {
+      "repo": "simonw/llm",
+      "badge_dest_rel_path": "ratings/badges/llm.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/simonw-llm.svg"
+      ]
+    },
+    "oil-ui": {
+      "repo": "oil-oil/oil-ui",
+      "badge_dest_rel_path": "ratings/badges/oil-ui.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/oil-oil-oil-ui.svg"
+      ]
+    },
+    "cline": {
+      "repo": "cline/cline",
+      "badge_dest_rel_path": "ratings/badges/cline.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/cline-cline.svg"
+      ]
+    },
+    "browser-use": {
+      "repo": "browser-use/browser-use",
+      "badge_dest_rel_path": "ratings/badges/browser-use.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/browser-use-browser-use.svg"
+      ]
+    },
+    "gemini-cli": {
+      "repo": "google-gemini/gemini-cli",
+      "badge_dest_rel_path": "ratings/badges/gemini-cli.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/google-gemini-gemini-cli.svg"
+      ]
+    },
+    "continue": {
+      "repo": "continuedev/continue",
+      "badge_dest_rel_path": "ratings/badges/continue.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/redcrag/v2/batch01/continuedev-continue.svg"
+      ]
+    }
+  }
+}
