@@ -164,6 +164,8 @@ class TestRenderProjectPage(unittest.TestCase):
         self.assertNotIn("☆", page)
         self.assertNotIn("参考星级", page)
         self.assertNotIn("正式公证签章将与第 2 批", page)
+        for bad_meta in ("大白话", "Zone 3", "Zone 4", "Zone 5", "Zone 6", "Zone 7", "Zone 8", "透明分母账本", "机读护照"):
+            self.assertNotIn(bad_meta, page)
         self.assertNotIn("onclick=", page.lower())
 
     def test_formal_dimensions_keep_not_tested_and_segregate_static_source(self) -> None:
@@ -176,8 +178,8 @@ class TestRenderProjectPage(unittest.TestCase):
             output_depth="current",
         )
         self.assertIn("未在沙箱实测 · NOT_TESTED", page)
-        self.assertIn("静态源码补充实证（与正式沙箱四维分离）", page)
-        self.assertIn("Scoped Check（未评级）", page)
+        self.assertIn("源码排查补充发现（不替代真机沙箱）", page)
+        self.assertIn("源码已查 · 暂未挂星", page)
 
     def test_history_depth_p1_immutable_shows_zero_stars_and_revoked_banner(self) -> None:
         recs = _sample_records()

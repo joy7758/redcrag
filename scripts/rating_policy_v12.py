@@ -315,11 +315,14 @@ def project_p0_public_text(text: str | None) -> str:
     out = re.sub(r"预估定级", "分项实测", out)
     out = re.sub(r"\d+(?:[–-]\d+)?\s*颗?星(?:预估|预警)?", "未评级归档", out)
     out = re.sub(r"\b\d+\s*/\s*5(?:\s*REF)?\b", "UNRATED", out, flags=re.IGNORECASE)
-    out = re.sub(r"正式(?:公证)?签章将与第\s*\d+\s*批[^\n。；;]*", "当前仅公开 P0 只读归档证据，未展示正式星级", out)
-    out = re.sub(r"待独立公证核准后签发正式结果", "未展示正式星级", out)
-    out = re.sub(r"独立见证人签章就绪后同步发布正式星级", "当前仅公开 P0 只读归档证据，未展示正式星级", out)
-    out = re.sub(r"后续正式签发须[^。；;\n]*按批次公告", "未获独立公证签发前，仅公开原始证据快照与四维红绿灯", out)
-    out = re.sub(r"正式(?:公证)?签发须人审放行后按批次公告", "未展示正式星级", out)
+    out = re.sub(r"正式(?:公证)?签章将与第\s*\d+\s*批[^\n。；;]*", "当前仅公开实测证据，暂未挂正式星级", out)
+    out = re.sub(r"待独立公证核准后签发正式结果", "暂未挂正式星级", out)
+    out = re.sub(r"独立见证人签章就绪后同步发布正式星级", "当前仅公开实测证据，暂未挂正式星级", out)
+    out = re.sub(r"后续正式签发须[^。；;\n]*按批次公告", "正式星级签发前，仅公开原始证据与四项安全红绿灯", out)
+    out = re.sub(r"正式(?:公证)?签发须人审放行后按批次公告", "暂未挂正式星级", out)
+    out = re.sub(r"(?:当前|本轮)?仅公开\s*P0\s*只读归档证据(?:[，,]?\s*(?:未|暂未)展示正式星级)?", "当前仅公开实测证据，暂未挂正式星级", out)
+    out = re.sub(r"\bP0\s*只读归档(?:证据)?", "实测归档", out)
+    out = re.sub(r"未展示正式星级", "暂未挂正式星级", out)
     return re.sub(r"\s{2,}", " ", out).strip()
 
 
@@ -386,7 +389,7 @@ def compute_public_display_state(
                 "display_stars": None,
                 "archive_status": None,
                 "badge_status_text": "PENDING NOTARY SIGN-OFF",
-                "status_label_zh": "4/4 沙箱实测完成 · 待独立公证签发",
+                "status_label_zh": "4 项真机已测 · 暂未挂星",
                 "revocation_reason": "",
                 "revocation_notice_ref": "",
             }
@@ -400,7 +403,7 @@ def compute_public_display_state(
             "display_stars": None,
             "archive_status": None,
             "badge_status_text": "SCOPED · UNRATED",
-            "status_label_zh": "Scoped Check（未评级）",
+            "status_label_zh": "源码已查 · 暂未挂星",
             "revocation_reason": "",
             "revocation_notice_ref": "",
         }
@@ -447,7 +450,7 @@ def compute_public_display_state(
         "display_stars": stars if (isinstance(stars, int) and not isinstance(stars, bool) and 1 <= stars <= 5) else None,
         "archive_status": None,
         "badge_status_text": f"LIVE · {stars}/5",
-        "status_label_zh": f"P1 现行公证签发 · {stars}/5 正式评级",
+        "status_label_zh": f"已公证正式评级 · {stars}/5",
         "revocation_reason": "",
         "revocation_notice_ref": "",
     }

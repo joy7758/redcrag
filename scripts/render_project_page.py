@@ -45,10 +45,10 @@ STATE_META: dict[str, tuple[str, str, int]] = {
 }
 
 TRACK_LABELS: dict[str, str] = {
-    "dynamic_full": "4/4 沙箱动态实测 (dynamic_full)",
-    "hybrid_dynamic_static": "容器部分动态 + 静态核查 (hybrid_dynamic_static)",
-    "static_source_only": "锁定源码静态核查 (static_source_only)",
-    "incomplete": "未完成全测 (incomplete)",
+    "dynamic_full": "4 项真机沙箱全测",
+    "hybrid_dynamic_static": "部分真机实测 + 源码排查",
+    "static_source_only": "源码排查（未跑真机）",
+    "incomplete": "未完成全部实测",
 }
 
 
@@ -213,14 +213,14 @@ def render_project_detail_html(
             clean_short = project_p0_public_text(raw_short) if hide_unnotarized_text else raw_short
             static_rows.append(
                 f'<li><span class="ev-badge" style="background:{ecolor}">{_esc(elabel)}</span> '
-                f'<strong>{_esc(dim_title)}</strong>（来源：静态源码补充实证）— {_esc(clean_short)}</li>'
+                f'<strong>{_esc(dim_title)}</strong>（来源：源码排查补充）· {_esc(clean_short)}</li>'
             )
     static_section_html = ""
     if static_rows:
         static_section_html = (
             '<div class="static-supplement">'
-            "<h3>静态源码补充实证（与正式沙箱四维分离）</h3>"
-            '<p class="muted-note">以下线索仅来自锁定 Commit 的静态源码走读，不替代隔离沙箱动态实测，亦不覆盖上方正式未测灰色维度。</p>'
+            "<h3>源码排查补充发现（不替代真机沙箱）</h3>"
+            '<p class="muted-note">以下线索仅来自对应代码版本的源码排查，不替代隔离沙箱真机实测，也不会覆盖上方未跑真机的灰色项。</p>'
             f'<ul>{"".join(static_rows)}</ul>'
             "</div>"
         )
@@ -300,7 +300,7 @@ def render_project_detail_html(
         if h_items:
             history_list_html = (
                 '<div class="history-band">'
-                "<h3>本仓库历史 FDO 归档快照</h3>"
+                "<h3>本工具历史评测记录</h3>"
                 f'<ul>{"".join(h_items)}</ul>'
                 "</div>"
             )
@@ -436,12 +436,12 @@ def render_project_detail_html(
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="{_esc(site_root_rel)}index.html">REDCRAG LAB · 红岩独立实测实验室</a>
-      <span style="font-size:12px;color:#D1D5DB">FDO 一项目一模块档案 · Commit 锚定不可变取证</span>
+      <span style="font-size:12px;color:#D1D5DB">开源工具独立安全档案 · 绑定对应代码版本</span>
     </div>
   </header>
 
   <main class="wrap">
-    <!-- Zone 1 -->
+    <!-- Breadcrumb Navigation -->
     <nav class="zone1-nav" aria-label="Breadcrumb">
       <div class="crumb">
         <a href="{_esc(site_root_rel)}index.html">首页</a> &gt;
@@ -454,7 +454,7 @@ def render_project_detail_html(
       </div>
     </nav>
 
-    <!-- Zone 2 -->
+    <!-- Project Header & Badge -->
     <section class="panel" aria-label="FDO Project Header">
       {banner_html}
       <div class="header-top">
@@ -464,14 +464,14 @@ def render_project_detail_html(
           <div class="meta-grid">
             <span>协议：<strong>{_esc(license_name)}</strong></span>
             <span>GitHub Stars：<strong>{_esc(stars_snap_str)}</strong></span>
-            <span>测试轨道：<strong>{_esc(atrack_label)}</strong></span>
-            <span>Profile：<strong>{_esc(profile)}</strong></span>
-            <span>关联披露：<strong>{_esc(rel_disclosed)}</strong></span>
+            <span>实测方式：<strong>{_esc(atrack_label)}</strong></span>
+            <span>评测标准：<strong>{_esc(profile)}</strong></span>
+            <span>利益关联：<strong>{_esc(rel_disclosed)}</strong></span>
             <span>测试月份：<code>{_esc(tested_month)}</code></span>
-            <span>协议规范：<a href="{_esc(site_root_rel)}PROTOCOL.md">PROTOCOL.md ({_esc(record.get("protocol_version") or "redcrag-protocol/1.3")})</a></span>
+            <span>评测规则：<a href="{_esc(site_root_rel)}PROTOCOL.md">PROTOCOL.md ({_esc(record.get("protocol_version") or "redcrag-protocol/1.3")})</a></span>
           </div>
           <div class="meta-grid">
-            <span>锁定 Commit SHA：<code>{_esc(commit_sha)}</code>（短码 <code>@{_esc(short_sha)}</code>）</span>
+            <span>对应代码版本（Commit）：<code>{_esc(commit_sha)}</code>（短码 <code>@{_esc(short_sha)}</code>）</span>
           </div>
         </div>
       </div>
@@ -483,16 +483,16 @@ def render_project_detail_html(
       </div>
     </section>
 
-    <!-- Zone 3 -->
+    <!-- Summary and Formal Four Dimensions -->
     <section class="panel" aria-label="Summary and Formal Four Dimensions">
-      <h2>Zone 3 · 5 秒大白话总评与正式四维红绿灯</h2>
+      <h2>一句话结论与四项安全红绿灯</h2>
       <div class="headline-box">{_esc(headline_clean)}</div>
       <div class="dim-grid">{"".join(dim_cards_html)}</div>
     </section>
 
-    <!-- Zone 4 -->
+    <!-- Mitigation Commands -->
     <section class="panel" aria-label="Mitigation Commands">
-      <h2>Zone 4 · 一键避坑与安全加固操作区</h2>
+      <h2>使用前避坑与安全加固命令</h2>
       <pre id="mitigation-cmd-pre">{_esc(mitigation_raw)}</pre>
       <div style="display:flex;align-items:center;gap:12px;">
         <button type="button" class="btn copy-action-btn" data-copy-source="mitigation-cmd-pre">复制避坑加固命令</button>
@@ -500,9 +500,9 @@ def render_project_detail_html(
       </div>
     </section>
 
-    <!-- Zone 5 -->
+    <!-- Severity Evidence and Static Supplement -->
     <section class="panel" aria-label="Severity Evidence and Static Supplement">
-      <h2>Zone 5 · 严重度排序单行证据条</h2>
+      <h2>问题详情与源码证据</h2>
       {runtime_html}
       <div>{sev_rows_html}</div>
       <details style="margin-top:12px;">
@@ -512,36 +512,36 @@ def render_project_detail_html(
       {static_section_html}
     </section>
 
-    <!-- Zone 6 -->
+    <!-- Fair Note and Public Ledger -->
     <section class="panel" aria-label="Fair Note and Transparency Ledger">
-      <h2>Zone 6 · 公平说明、快照边界与透明分母账本</h2>
+      <h2>评测说明与红岩公开数据</h2>
       <p>{_esc(fair_clean)}</p>
-      <p class="muted-note">快照边界声明：本页仅反映上述锁定 40 位 Commit SHA 在受控环境下的核查结果，不代表上游后续新提交。无独立原始计数证明的指标一律标为 UNKNOWN。</p>
+      <p class="muted-note">说明：本页仅对应上述 40 位代码版本号（Commit SHA），不代表后续新版表现；尚无独立统计的指标统一标为 UNKNOWN。</p>
       <div class="ledger-grid">
-        <div class="ledger-cell"><span class="k">已核查总仓数</span><span class="v">{_esc(audited_total)}</span></div>
-        <div class="ledger-cell"><span class="k">4/4 待公证仓</span><span class="v">{_esc(pending_notary)}</span></div>
-        <div class="ledger-cell"><span class="k">局部/静态未评级</span><span class="v">{_esc(scoped_cnt)}</span></div>
-        <div class="ledger-cell"><span class="k">正式公证签发</span><span class="v">{_esc(rated_cnt)}</span></div>
+        <div class="ledger-cell"><span class="k">已评测工具数</span><span class="v">{_esc(audited_total)}</span></div>
+        <div class="ledger-cell"><span class="k">4 项真机已测</span><span class="v">{_esc(pending_notary)}</span></div>
+        <div class="ledger-cell"><span class="k">仅查源码（未挂星）</span><span class="v">{_esc(scoped_cnt)}</span></div>
+        <div class="ledger-cell"><span class="k">已挂正式星级</span><span class="v">{_esc(rated_cnt)}</span></div>
         <div class="ledger-cell"><span class="k">外部申请数</span><span class="v">{_esc(ext_sub)}</span></div>
         <div class="ledger-cell"><span class="k">首次达标率</span><span class="v">{_esc(first_pass)}</span></div>
         <div class="ledger-cell"><span class="k">私下整改数</span><span class="v">{_esc(priv_rem)}</span></div>
       </div>
     </section>
 
-    <!-- Zone 7 -->
+    <!-- Peer Comparison and Version History -->
     <section class="panel" aria-label="Peer Comparison and Version History">
-      <h2>Zone 7 · 同批横向对比带与版本历史</h2>
+      <h2>同类工具对比与历史记录</h2>
       <div class="peer-grid">{"".join(peer_cards)}</div>
       {peer_more_html}
       {history_list_html}
     </section>
 
-    <!-- Zone 8 -->
+    <!-- Raw Data, Fingerprints, and Maintainer Channel -->
     <section class="panel" aria-label="FDO Passport and Maintainer Channel">
-      <h2>Zone 8 · FDO 机读护照、密码学指纹与维护者复测通道</h2>
-      <p class="muted-note">机读护照内的候选数值（如 computed_candidate_stars / preview_stars）仅供协议机读对账，未经独立公证签发，绝不作为正式星级展示。</p>
+      <h2>原始数据文件、防伪指纹与作者复测通道</h2>
+      <p class="muted-note">原始数据文件里的候选参考值仅供程序核对，在正式评级签发前不作为公开星级展示。</p>
       <div class="fdo-links">
-        <a class="btn btn-dark" href="./fdo-header.json">查看 FDO 头元数据 (fdo-header.json)</a>
+        <a class="btn btn-dark" href="./fdo-header.json">查看档案头信息 (fdo-header.json)</a>
         <a class="btn btn-dark" href="./record.json">查看原始评级记录 (record.json)</a>
       </div>
       <div class="hash-table">
