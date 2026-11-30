@@ -1,0 +1,93 @@
+{
+  "assessment_track": "static_source_only",
+  "badge_svg": "ratings/badges/browser-use.svg",
+  "canonical_record_sha256": "9cc3979815f5456d09052d846a32056cfd8be81fcd7118affd2136cd09e56ea0",
+  "category": "C4 Agent Frameworks",
+  "commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
+  "computed_candidate_stars": null,
+  "dimensions": {
+    "claim_vs_code": {
+      "short": "README 第 183 行写了会收集匿名数据并给出了关闭方法，这点没藏着掖着",
+      "state": "NOT_TESTED"
+    },
+    "outbound_default": {
+      "short": "装完一跑就默认往欧洲 PostHog 服务器发统计，退出时还用 atexit 挂后台发包，而且根本不认 DO_NOT_TRACK=1",
+      "state": "NOT_TESTED"
+    },
+    "secrets_and_install": {
+      "short": "官方 setup.sh 第 31 行写了 curl -LsSf 管道直接丢给 sh 执行的风险装法",
+      "state": "NOT_TESTED"
+    },
+    "ship_truth": {
+      "short": "需要真实浏览器和在线密钥未跑沙箱；查源码整个仓库没发现一处跳过测试",
+      "state": "NOT_TESTED"
+    }
+  },
+  "ecosystem": "ai_agent",
+  "effective_dimensions": {
+    "claim_vs_code": {
+      "source": "static_source",
+      "state": "ADEQUATE"
+    },
+    "outbound_default": {
+      "source": "static_source",
+      "state": "POOR"
+    },
+    "secrets_and_install": {
+      "source": "static_source",
+      "state": "MARGINAL"
+    },
+    "ship_truth": {
+      "source": "static_source",
+      "state": "GOOD"
+    }
+  },
+  "evidence_bundle_sha256": "be28cf13174fe05f2ea1f8b800fa7b12e33b90b1ee13fe96ba9cc45a6172c852",
+  "evidence_links": [
+    {
+      "label": "默认给 PostHog 发包且退出补发的源码 (service.py 第 11 到 247 行)",
+      "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L11-L247"
+    },
+    {
+      "label": "直接 curl 管道传给 sh 执行的安装脚本 (bin/setup.sh 第 31 行)",
+      "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/bin/setup.sh#L31"
+    }
+  ],
+  "fair_note": "虽然仓库自己的测试写得挺严、没有跳测，README 也写了怎么关统计，但它把数据上传做成默认开启，程序关闭瞬间还用 atexit 挂着发送，还不理会通用的 DO_NOT_TRACK=1 环境变量；如果你不想把操作数据传出去，必须按下方命令手动关闭；本轮仅基于锁定源码局部核查，暂未正式定级。",
+  "freshness_state": "archive_snapshot",
+  "headline_zh": "一跑起来就默认往 PostHog 发统计，程序退出还要后台补发，不认 DO_NOT_TRACK 开关，安装脚本还用了 curl 管道直接执行",
+  "id": "browser-use-456ff15",
+  "initial_monitoring_policy": "p0_archive",
+  "license": "MIT",
+  "lifecycle_overlay": {
+    "camo_purge_urls": [],
+    "drift_detected_at_utc": null,
+    "drift_evidence_snapshot_path": null,
+    "drift_evidence_snapshot_sha256": null,
+    "operational_state": "archive_snapshot",
+    "pinned_archive_preserved": true,
+    "public_site_badge_url": null,
+    "public_site_page_url": null,
+    "reason": null,
+    "revocation_notice_ref": null,
+    "updated_at_utc": "2026-11-29T15:00:00Z"
+  },
+  "mitigation_cmds": "# 使用前务必手动关闭默认遥测（加环境变量 DO_NOT_TRACK=1 对它没用）\nexport ANONYMIZED_TELEMETRY=false\nbrowser-use telemetry disable",
+  "notary_attestation": {
+    "status": "scoped_unrated"
+  },
+  "official_stars": null,
+  "preview_stars": 2,
+  "profile": "Profile A",
+  "profile_short": "Profile A",
+  "protocol_version": "redcrag-protocol/1.3",
+  "rating_mode": "scoped_unrated",
+  "relationship_disclosed": false,
+  "repo": "browser-use/browser-use",
+  "repo_url": "https://github.com/browser-use/browser-use",
+  "short_sha": "456ff15",
+  "slug": "browser-use",
+  "stars_snapshot": 122336,
+  "tested_commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
+  "tested_month": "2026-11"
+}

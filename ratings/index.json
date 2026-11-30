@@ -1,112 +1,684 @@
 {
-  "schema_version": "redcrag-ratings-index/1.0",
-  "protocol_version": "redcrag-protocol/1.1",
-  "updated_at": "2026-11-29",
+  "schema_version": "redcrag-ratings-index/2.0",
+  "protocol_version": "redcrag-protocol/1.3",
+  "release_phase": "p0_archive",
+  "updated_at": "2026-11-30",
   "transparency_ledger": {
-    "independent_audits": 1,
-    "self_control_samples": 1,
+    "batch_id": "batch-drop-01",
+    "audited_repos_total": 7,
+    "complete_4_of_4_pending_notary": 2,
+    "scoped_unrated_count": 5,
+    "official_rated_count": 0,
     "external_submissions_total": 0,
-    "external_first_pass_4plus": 0,
-    "private_remediations": 0
+    "self_control_can_self_approve": false,
+    "note_zh": "第 1 批共查了 7 个热门开源项目。fzf 和 llm 已跑完 4 项真机沙箱实测并进入待独立公证状态，其余 5 个为局部动态或锁定源码静态实证（未正式定级）；全部结论均有源码与容器原件兜底，当前仅公开 P0 只读归档证据，未展示正式星级。"
   },
+  "historical_records": [],
   "records": [
     {
+      "id": "fzf-ed173e7",
+      "slug": "fzf",
+      "repo": "junegunn/fzf",
+      "repo_url": "https://github.com/junegunn/fzf",
+      "commit_sha": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
+      "tested_commit_sha": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
+      "short_sha": "ed173e7",
+      "tested_month": "2026-11",
+      "category": "C2 Terminal CLIs",
+      "ecosystem": "cli",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "MIT",
+      "stars_snapshot": 84639,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
+      "dimensions": {
+        "ship_truth": {
+          "state": "MARGINAL",
+          "short": "断网真机实跑 143 项测试全部通过；只有 2 项被跳过（1 项旧版弃用测试，1 项仅限 Windows 运行）"
+        },
+        "claim_vs_code": {
+          "state": "GOOD",
+          "short": "官网和 README 怎么写，代码就怎么跑，没有藏私货"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "short": "装完运行全程不连外网、不发统计数据，退出后也没有后台残留程序"
+        },
+        "secrets_and_install": {
+          "state": "GOOD",
+          "short": "没有可疑安装脚本，也没乱翻本机密码和密钥文件"
+        }
+      },
+      "computed_candidate_stars": 3,
+      "official_stars": null,
+      "rating_mode": "pending_notary_signature",
+      "notary_attestation": {
+        "status": "pending_notary_signoff"
+      },
+      "evidence_bundle_sha256": "98e20721f9210a48597ec0f907f1c938acfcf9af2db31889cda3f6132dffed63",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/fzf.svg",
+      "headline_zh": "装上就能放心用的命令行标杆：断网不偷发任何数据，143 项核心测试实跑全绿，唯一扣分是有 1 条旧测试长期跳过",
+      "evidence_links": [
+        {
+          "label": "跳过的测试源码位置 (src/terminal_test.go 第 337 到 379 行)",
+          "url": "https://github.com/junegunn/fzf/blob/ed173e71e44b2a5fa6264ecf232a153dee6994d0/src/terminal_test.go#L337-L379"
+        },
+        {
+          "label": "本次锁定检查的代码版本 (ed173e7)",
+          "url": "https://github.com/junegunn/fzf/tree/ed173e71e44b2a5fa6264ecf232a153dee6994d0/src"
+        }
+      ],
+      "fair_note": "本次在断网 Linux 沙箱里用源码重新编译并实跑了全部测试（143 项通过、2 项跳过），没有发现偷传数据或偷读本地密钥的行为。唯一小瑕疵是 TestWindowsCommands 这条标记为 Deprecated 的老测试被直接跳过，所以测真伪这一项评为要注意；本轮仅公开 P0 只读归档证据，未展示正式星级。",
+      "mitigation_cmds": "# 不用改任何设置，默认就不发任何统计数据\n./fzf --version",
+      "canonical_record_sha256": "72847e869dbc2b307c9139c945a4a70e99f63d955e4f72bca0b7991e7ce9b4b5",
+      "pending_signing_payload_sha256": "1d0e728152bdcfc20533336ac54b6f05e705b94c7e08a67a96b96622a1054a89",
+      "assessment_track": "dynamic_full",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "MARGINAL",
+          "source": "container_dynamic"
+        },
+        "claim_vs_code": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        },
+        "secrets_and_install": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        }
+      },
+      "preview_stars": 3
+    },
+    {
+      "id": "llm-46f0461",
+      "slug": "llm",
+      "repo": "simonw/llm",
+      "repo_url": "https://github.com/simonw/llm",
+      "commit_sha": "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f",
+      "tested_commit_sha": "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f",
+      "short_sha": "46f0461",
+      "tested_month": "2026-11",
+      "category": "C2 Terminal CLIs",
+      "ecosystem": "cli",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "Apache-2.0",
+      "stars_snapshot": 12864,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
+      "dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "short": "断网沙箱里实跑了 1,598 项自带测试，有 91 项失败、254 项报错（退出码 1）"
+        },
+        "claim_vs_code": {
+          "state": "GOOD",
+          "short": "文档说只在你调大模型插件时才联网，实测确实如此"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "short": "装完打开命令行完全不偷偷发数据，退出也没留下后台进程"
+        },
+        "secrets_and_install": {
+          "state": "GOOD",
+          "short": "离线安装干干净净，7 轮监测都没发现它偷读本地密钥文件"
+        }
+      },
+      "computed_candidate_stars": 2,
+      "official_stars": null,
+      "rating_mode": "pending_notary_signature",
+      "notary_attestation": {
+        "status": "pending_notary_signoff"
+      },
+      "evidence_bundle_sha256": "5c72280cfb0d1a1178e073b0c06bed8fa53635762ad1e3f3377f2dd961e879e8",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/llm.svg",
+      "headline_zh": "平时不偷偷联网也不翻你密钥，但自带的 1,598 项测试在离线沙箱里大面积跑挂（91 失败 + 254 报错）",
+      "evidence_links": [
+        {
+          "label": "检查测试框架钩子源码 (tests/conftest.py 第 15 到 18 行)",
+          "url": "https://github.com/simonw/llm/blob/46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f/tests/conftest.py#L15-L18"
+        },
+        {
+          "label": "本次锁定检查的代码版本 (46f0461)",
+          "url": "https://github.com/simonw/llm/tree/46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f"
+        }
+      ],
+      "fair_note": "在断网容器里跑了完整的 pytest 测试并做了联网抓包。好消息是默认运行干干净净、零偷偷发包、也不乱翻 SSH 和云密钥；扣分在于自带测试集在断网标准环境下有大量用例依赖外部条件或失败，所以测试真不真这一项给红灯有问题；本轮仅公开 P0 只读归档证据，未展示正式星级。",
+      "mitigation_cmds": "# 默认不会偷偷联网，可先查看版本和本机密钥存放位置再加模型插件\npython -m llm --version && python -m llm keys path",
+      "canonical_record_sha256": "92fba236e0d27edb42e7f4ea293bda26343917339cf12cf6476e44df3afd7666",
+      "assessment_track": "dynamic_full",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "source": "container_dynamic"
+        },
+        "claim_vs_code": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        },
+        "secrets_and_install": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        }
+      },
+      "preview_stars": 2,
+      "pending_signing_payload_sha256": "bffde298de83d9341e564aa8d1c0cc6510f9c3ef321b383e0c88a103f941c34c"
+    },
+    {
+      "id": "oil-ui-82464b1",
+      "slug": "oil-ui",
+      "repo": "oil-oil/oil-ui",
+      "repo_url": "https://github.com/oil-oil/oil-ui",
+      "commit_sha": "82464b1ef8ff41808497642dba5342852ced70ae",
+      "tested_commit_sha": "82464b1ef8ff41808497642dba5342852ced70ae",
+      "short_sha": "82464b1",
+      "tested_month": "2026-11",
+      "category": "C5 Agent Skills",
+      "ecosystem": "skill",
+      "profile": "Profile B",
+      "profile_short": "Profile B",
+      "license": "MIT",
+      "stars_snapshot": 4090,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
+      "dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "short": "沙箱一共扫出 313 项测试，实际只跑了 209 项，有 118 项整类被跳过（主要是浏览器类测试条件没满足）"
+        },
+        "claim_vs_code": {
+          "state": "MARGINAL",
+          "short": "技能文件第 38 行会让 AI 去调 api.oiloil.org 的收费生图客户端，但开源项目首页 README 没说明这件事"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "short": "把默认检查更新的脚本放进假电脑里跑，没有偷偷对外发包或留后台进程"
+        },
+        "secrets_and_install": {
+          "state": "NOT_TESTED",
+          "short": "安装检查时预编译往只读目录写文件报错退出，不过没发现偷读本地密钥或藏后门"
+        }
+      },
+      "computed_candidate_stars": null,
+      "official_stars": null,
+      "rating_mode": "scoped_unrated",
+      "notary_attestation": {
+        "status": "scoped_unrated"
+      },
+      "evidence_bundle_sha256": "7c9ba3cdf642ddbfcf5687a937cf34685af605e023c83402f5eb39afd655633f",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/oil-ui.svg",
+      "headline_zh": "技能说明会让 AI 去探针外部生图付费接口但开源首页没挑明；313 项测试有 118 项跳过，装前先设好环境变量关闭更新检查",
+      "evidence_links": [
+        {
+          "label": "技能文档引导生图脚本位置 (SKILL.md 第 38 行)",
+          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/SKILL.md#L38"
+        },
+        {
+          "label": "调用 api.oiloil.org 的客户端源码 (scripts/oiloil-image.mjs)",
+          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/scripts/oiloil-image.mjs#L1-L69"
+        },
+        {
+          "label": "中文说明里的收费与版本对照表 (README.zh-CN.md 第 117 行)",
+          "url": "https://github.com/oil-oil/oil-ui/blob/82464b1ef8ff41808497642dba5342852ced70ae/README.zh-CN.md#L117"
+        }
+      ],
+      "fair_note": "仅针对公开 MIT 协议版本（82464b1）测试：沙箱里扫出 313 项测试，实际跑了 209 项，118 项被跳过；检查更新脚本实测不会偷传外网，但技能文档 SKILL.md 第 38 行写了要去调用 api.oiloil.org 的收费积分脚本，MIT 主 README 里没有提前写明，所以言行一致这一项给橙灯要注意；本轮仅基于局部与混合范围核查，暂未正式定级。",
+      "mitigation_cmds": "# 如果只想本地跑工具不想联网查更新，使用前先执行这一行\nexport OIL_NO_UPDATE_CHECK=1",
+      "canonical_record_sha256": "4ba2865f17a2c8901c202b28a073aa70c72cb5c4a671bf9f023b707e652cc66f",
+      "assessment_track": "hybrid_dynamic_static",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "source": "container_dynamic"
+        },
+        "claim_vs_code": {
+          "state": "MARGINAL",
+          "source": "container_dynamic"
+        },
+        "outbound_default": {
+          "state": "GOOD",
+          "source": "container_dynamic"
+        },
+        "secrets_and_install": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        }
+      },
+      "preview_stars": 2
+    },
+    {
+      "id": "cline-d92f939",
+      "slug": "cline",
+      "repo": "cline/cline",
+      "repo_url": "https://github.com/cline/cline",
+      "commit_sha": "d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87",
+      "tested_commit_sha": "d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87",
+      "short_sha": "d92f939",
+      "tested_month": "2026-11",
+      "category": "C1 AI Coding Agents",
+      "ecosystem": "ai_agent",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "Apache-2.0",
+      "stars_snapshot": 71981,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
+      "dimensions": {
+        "ship_truth": {
+          "state": "NOT_TESTED",
+          "short": "需要联机装依赖未跑沙箱；查源码全仓只发现 2 处跳过测试（仅有 2 处小扣分）"
+        },
+        "claim_vs_code": {
+          "state": "NOT_TESTED",
+          "short": "文档老实写明：哪怕关掉统计，软件还是会联网拉取功能开关（Feature Flags）"
+        },
+        "outbound_default": {
+          "state": "NOT_TESTED",
+          "short": "会认 DO_NOT_TRACK=1 隐私开关；但默认会发统计数据，且 CLI 退出时会在后台自己检查更新"
+        },
+        "secrets_and_install": {
+          "state": "NOT_TESTED",
+          "short": "没用危险的一键管道安装，代码里还自带拦截逻辑防止误读系统敏感密码路径"
+        }
+      },
+      "computed_candidate_stars": null,
+      "official_stars": null,
+      "rating_mode": "scoped_unrated",
+      "notary_attestation": {
+        "status": "scoped_unrated"
+      },
+      "evidence_bundle_sha256": "b6c30feaf29e79742a757750d3c07c4d7bbbb309e53233646d8fed8c28e05873",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/cline.svg",
+      "headline_zh": "虽然默认发统计且退出会后台查更新，但它主动认 DO_NOT_TRACK=1 隐私开关，文档也坦白说了残余联网，算较老实的 AI 编程工具",
+      "evidence_links": [
+        {
+          "label": "真正识别 DO_NOT_TRACK 开关的源码 (global-settings.ts 第 229 到 239 行)",
+          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/sdk/packages/core/src/services/global-settings.ts#L229-L239"
+        },
+        {
+          "label": "退出时偷偷启动后台更新的源码 (update.ts 第 213 到 442 行)",
+          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/apps/cli/src/commands/update.ts#L213-L442"
+        },
+        {
+          "label": "关闭遥测后仍拉取功能开关的源码 (feature-flags.ts 第 41 到 78 行)",
+          "url": "https://github.com/cline/cline/blob/d92f9393acec3f7f6d8b2bdf59f2c7e1d23ccb87/apps/cli/src/utils/feature-flags.ts#L41-L78"
+        }
+      ],
+      "fair_note": "因缺少在线编译工作区环境，本轮仅基于锁定提交做了静态源码核查：在对比的 AI 编程助手里，Cline 罕见地支持行业通用环境变量 DO_NOT_TRACK=1，而且没有用隐瞒式写法；只要装好后按下方 3 行环境变量关掉遥测和自动更新，就能放心不少；本轮仅基于锁定源码局部核查，暂未正式定级。",
+      "mitigation_cmds": "# 在运行 cline 前把这 3 行加进你的终端配置，就能同时关掉统计和退出自动更新\nexport DO_NOT_TRACK=1\nexport CLINE_TELEMETRY_DISABLED=1\nexport CLINE_NO_AUTO_UPDATE=1",
+      "canonical_record_sha256": "fabef2990b01f30b1f666fa17b7be356c4f785e23098455689c44178d21c9a86",
+      "assessment_track": "static_source_only",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        },
+        "claim_vs_code": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        },
+        "outbound_default": {
+          "state": "MARGINAL",
+          "source": "static_source"
+        },
+        "secrets_and_install": {
+          "state": "GOOD",
+          "source": "static_source"
+        }
+      },
+      "preview_stars": 3
+    },
+    {
       "id": "browser-use-456ff15",
+      "slug": "browser-use",
       "repo": "browser-use/browser-use",
       "repo_url": "https://github.com/browser-use/browser-use",
-      "stars_snapshot": 122298,
-      "profile": "Profile A · AI Agent / Python",
-      "track": "independent_audit",
-      "track_label": "独立抽检",
-      "relationship_disclosed": false,
+      "commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
       "tested_commit_sha": "456ff150afb8fd09fc32db1a0d4d64bd85c505cd",
       "short_sha": "456ff15",
       "tested_month": "2026-11",
-      "rating_mode": "scoped_unrated",
-      "official_stars": null,
-      "status_label": "SCOPED CHECK · 未评级",
-      "headline_zh": "默认上报访问网址，退出待发时拉起后台进程，未匹配 DO_NOT_TRACK",
-      "headline_en": "Telemetry defaults on (visited URLs + detached exit sender when queued); DO_NOT_TRACK matched 0 lines.",
-      "badge_svg": "ratings/badges/browser-use-456ff15.svg",
-      "freshness": "commit-pinned · zero grace period when HEAD moves",
+      "category": "C4 Agent Frameworks",
+      "ecosystem": "ai_agent",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "MIT",
+      "stars_snapshot": 122336,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
       "dimensions": {
         "ship_truth": {
-          "status": "NOT_TESTED",
-          "short": "本次仅抽检遥测范围"
+          "state": "NOT_TESTED",
+          "short": "需要真实浏览器和在线密钥未跑沙箱；查源码整个仓库没发现一处跳过测试"
         },
         "claim_vs_code": {
-          "status": "NOT_TESTED",
-          "short": "仅核对 README:183 遥测说明，未全量核验其余声明"
+          "state": "NOT_TESTED",
+          "short": "README 第 183 行写了会收集匿名数据并给出了关闭方法，这点没藏着掖着"
         },
         "outbound_default": {
-          "status": "POOR",
-          "short": "默认传 URL + 退出后台进程"
+          "state": "NOT_TESTED",
+          "short": "装完一跑就默认往欧洲 PostHog 服务器发统计，退出时还用 atexit 挂后台发包，而且根本不认 DO_NOT_TRACK=1"
         },
         "secrets_and_install": {
-          "status": "NOT_TESTED",
-          "short": "未完成全仓与安装链扫描"
+          "state": "NOT_TESTED",
+          "short": "官方 setup.sh 第 31 行写了 curl -LsSf 管道直接丢给 sh 执行的风险装法"
         }
       },
+      "computed_candidate_stars": null,
+      "official_stars": null,
+      "rating_mode": "scoped_unrated",
+      "notary_attestation": {
+        "status": "scoped_unrated"
+      },
+      "evidence_bundle_sha256": "be28cf13174fe05f2ea1f8b800fa7b12e33b90b1ee13fe96ba9cc45a6172c852",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/browser-use.svg",
+      "headline_zh": "一跑起来就默认往 PostHog 发统计，程序退出还要后台补发，不认 DO_NOT_TRACK 开关，安装脚本还用了 curl 管道直接执行",
       "evidence_links": [
         {
-          "label": "ANONYMIZED_TELEMETRY 默认 'true' (config.py#L49-L51)",
-          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/config.py#L49-L51"
+          "label": "默认给 PostHog 发包且退出补发的源码 (service.py 第 11 到 247 行)",
+          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L11-L247"
         },
         {
-          "label": "_at_exit 与 start_new_session=True 独立进程 (service.py#L572-L622)",
-          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/browser_use/telemetry/service.py#L572-L622"
-        },
-        {
-          "label": "README 第 183 行已披露与关闭开关 (README.md#L183)",
-          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/README.md#L183"
+          "label": "直接 curl 管道传给 sh 执行的安装脚本 (bin/setup.sh 第 31 行)",
+          "url": "https://github.com/browser-use/browser-use/blob/456ff150afb8fd09fc32db1a0d4d64bd85c505cd/bin/setup.sh#L31"
         }
       ],
-      "fair_note": "Maintainer discloses telemetry in README:183 with ANONYMIZED_TELEMETRY=false and `browser-use telemetry disable`. Ship Truth & Secrets & Install are honestly marked NOT_TESTED because only telemetry paths were verified in this issue."
+      "fair_note": "虽然仓库自己的测试写得挺严、没有跳测，README 也写了怎么关统计，但它把数据上传做成默认开启，程序关闭瞬间还用 atexit 挂着发送，还不理会通用的 DO_NOT_TRACK=1 环境变量；如果你不想把操作数据传出去，必须按下方命令手动关闭；本轮仅基于锁定源码局部核查，暂未正式定级。",
+      "mitigation_cmds": "# 使用前务必手动关闭默认遥测（加环境变量 DO_NOT_TRACK=1 对它没用）\nexport ANONYMIZED_TELEMETRY=false\nbrowser-use telemetry disable",
+      "canonical_record_sha256": "9cc3979815f5456d09052d846a32056cfd8be81fcd7118affd2136cd09e56ea0",
+      "assessment_track": "static_source_only",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "GOOD",
+          "source": "static_source"
+        },
+        "claim_vs_code": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        },
+        "outbound_default": {
+          "state": "POOR",
+          "source": "static_source"
+        },
+        "secrets_and_install": {
+          "state": "MARGINAL",
+          "source": "static_source"
+        }
+      },
+      "preview_stars": 2
     },
     {
-      "id": "redcrag-self-control-v110",
-      "repo": "joy7758/redcrag",
-      "repo_url": "https://github.com/joy7758/redcrag",
-      "stars_snapshot": 0,
-      "profile": "Profile A · Go CLI",
-      "track": "self_control",
-      "track_label": "自控样板 · 已披露关联",
-      "relationship_disclosed": true,
-      "tested_commit_sha": null,
-      "short_sha": "PENDING_TAG",
+      "id": "gemini-cli-60f8082",
+      "slug": "gemini-cli",
+      "repo": "google-gemini/gemini-cli",
+      "repo_url": "https://github.com/google-gemini/gemini-cli",
+      "commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
+      "tested_commit_sha": "60f8082b14ffa7f10b608270232f3f57b5abbec8",
+      "short_sha": "60f8082",
       "tested_month": "2026-11",
-      "rating_mode": "scoped_unrated",
-      "official_stars": null,
-      "status_label": "SELF-CONTROL BASELINE · 待打 tag 独立复核",
-      "headline_zh": "红岩自有 CLI 样板仓：仅作结构对照演示，绝不自我签发官星",
-      "headline_en": "RedCrag's own CLI repo baseline for Protocol v1.1 pipeline demonstration; barred from self-awarding stars.",
-      "badge_svg": null,
-      "freshness": "can_self_approve=false · 待打 v1.1.0 tag 后交独立复核",
+      "category": "C1 AI Coding Agents",
+      "ecosystem": "ai_agent",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "Apache-2.0",
+      "stars_snapshot": 109361,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
       "dimensions": {
         "ship_truth": {
-          "status": "NOT_TESTED",
-          "short": "本地 go test -race 通过，待 tag 后独立复核"
+          "state": "NOT_TESTED",
+          "short": "需要 Google 登录未跑沙箱；查出 CI 流水线用 continue-on-error 掩盖失败测试，源码里有 25 处跳过测试"
         },
         "claim_vs_code": {
-          "status": "NOT_TESTED",
-          "short": "本地 preflight 对账通过，待独立复核"
+          "state": "NOT_TESTED",
+          "short": "直接自相矛盾：官网文档白纸黑字写明不收用户邮箱，源码第 498 行却明明白白把 client_email 传走了"
         },
         "outbound_default": {
-          "status": "NOT_TESTED",
-          "short": "本地扫描零外传，待运行抓包复核"
+          "state": "NOT_TESTED",
+          "short": "默认向 Google Clearcut 发送使用记录，源码里没有任何地方认 DO_NOT_TRACK 隐私开关"
         },
         "secrets_and_install": {
-          "status": "NOT_TESTED",
-          "short": "self-audit 零告警，待独立建档"
+          "state": "NOT_TESTED",
+          "short": "文档与配套指南里包含未经哈希校验的远端脚本执行引导"
         }
       },
+      "computed_candidate_stars": null,
+      "official_stars": null,
+      "rating_mode": "scoped_unrated",
+      "notary_attestation": {
+        "status": "scoped_unrated"
+      },
+      "evidence_bundle_sha256": "45e273b7d39e4df765af08b77ceef4fdea00c9afc64f3ffae57ebda3d48820fd",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/gemini-cli.svg",
+      "headline_zh": "本批最明显的红线案例：文档写着不收集邮箱，源码却把 client_email 发出去了；流水线掩盖 Mac 测试失败还藏了 25 处跳测",
       "evidence_links": [
         {
-          "label": "RedCrag Rating Protocol v1.1",
-          "url": "https://github.com/joy7758/redcrag/blob/main/PROTOCOL.md"
+          "label": "文档承诺不收集邮箱地址原文 (configuration.md 第 3147 到 3148 行)",
+          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/docs/reference/configuration.md#L3147-L3148"
+        },
+        {
+          "label": "源码却把 client_email 传走的实锤行 (clearcut-logger.ts 第 498 行)",
+          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/telemetry/clearcut-logger/clearcut-logger.ts#L498"
+        },
+        {
+          "label": "流水线屏蔽测试失败与源码跳测位置 (security.test.ts 第 846 行)",
+          "url": "https://github.com/google-gemini/gemini-cli/blob/60f8082b14ffa7f10b608270232f3f57b5abbec8/packages/core/src/utils/security.test.ts#L846"
         }
       ],
-      "fair_note": "Relationship disclosed: joy7758/redcrag is operated by RedCrag itself (can_self_approve=false). It serves only as a structural self-control baseline and does not award itself official external stars."
+      "fair_note": "本轮基于锁定版本源码核查坐实两条硬伤：第一，官方配置文档第 3148 行承诺不收集邮箱等个人隐私，但遥测发送函数里直接附带了 client_email 字段，属于宣传和源码直接打架；第二，CI 里用 continue-on-error 盖住了 test_mac 失败且全仓有 25 处跳测。触发合规高风险红线；本轮仅基于锁定源码局部核查，暂未正式定级。",
+      "mitigation_cmds": "# 如果必须在本地跑，先打开 ~/.gemini/settings.json 写入下面这行关闭使用统计\n{\"usageStatisticsEnabled\": false}",
+      "canonical_record_sha256": "76ae6421d9be19818d471a22c0bf894ca3809e7faec811cdfa9cc55e0f0163fc",
+      "assessment_track": "static_source_only",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "source": "static_source"
+        },
+        "claim_vs_code": {
+          "state": "POOR",
+          "source": "static_source"
+        },
+        "outbound_default": {
+          "state": "POOR",
+          "source": "static_source"
+        },
+        "secrets_and_install": {
+          "state": "MARGINAL",
+          "source": "static_source"
+        }
+      },
+      "preview_stars": 1
+    },
+    {
+      "id": "continue-5522c6f",
+      "slug": "continue",
+      "repo": "continuedev/continue",
+      "repo_url": "https://github.com/continuedev/continue",
+      "commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
+      "tested_commit_sha": "5522c6f44ca0ac3528b37244818fbfa39b5af470",
+      "short_sha": "5522c6f",
+      "tested_month": "2026-11",
+      "category": "C1 AI Coding Agents",
+      "ecosystem": "ai_agent",
+      "profile": "Profile A",
+      "profile_short": "Profile A",
+      "license": "Apache-2.0",
+      "stars_snapshot": 36590,
+      "relationship_disclosed": false,
+      "protocol_version": "redcrag-protocol/1.3",
+      "dimensions": {
+        "ship_truth": {
+          "state": "NOT_TESTED",
+          "short": "原仓库已归档停更未跑沙箱；但查源码有 52 处直接跳过测试，且当时主干流水线一直红灯"
+        },
+        "claim_vs_code": {
+          "state": "NOT_TESTED",
+          "short": "2.0 版本里确实按说明删掉了老版 PostHog 和 Sentry 监控，这方面没撒谎"
+        },
+        "outbound_default": {
+          "state": "NOT_TESTED",
+          "short": "旧的大统计删干净了，不过命令行工具仍带自动检查更新，也不认 DO_NOT_TRACK 开关"
+        },
+        "secrets_and_install": {
+          "state": "NOT_TESTED",
+          "short": "安装脚本里套了一层又一层的 curl 管道下载后直接丢给 bash 运行，风险较高"
+        }
+      },
+      "computed_candidate_stars": null,
+      "official_stars": null,
+      "rating_mode": "scoped_unrated",
+      "notary_attestation": {
+        "status": "scoped_unrated"
+      },
+      "evidence_bundle_sha256": "c2e9ae33c4f5c219804e3f962fbab79810795ecaf1e33adaff3ae70bf6453c49",
+      "initial_monitoring_policy": "p0_archive",
+      "freshness_state": "archive_snapshot",
+      "lifecycle_overlay": {
+        "operational_state": "archive_snapshot",
+        "updated_at_utc": "2026-11-29T15:00:00Z",
+        "drift_detected_at_utc": null,
+        "drift_evidence_snapshot_path": null,
+        "drift_evidence_snapshot_sha256": null,
+        "reason": null,
+        "pinned_archive_preserved": true,
+        "revocation_notice_ref": null,
+        "public_site_badge_url": null,
+        "public_site_page_url": null,
+        "camo_purge_urls": []
+      },
+      "badge_svg": "ratings/badges/continue.svg",
+      "headline_zh": "2.0 版已经老实删掉了旧监控代码，但全仓还留着 52 处跳过测试，安装脚本还玩“管道套管道”在线拉代码直接跑",
+      "evidence_links": [
+        {
+          "label": "危险的嵌套 curl | bash 安装脚本 (install.sh 第 190 行)",
+          "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/scripts/install.sh#L190"
+        },
+        {
+          "label": "README 里给出的一键管道安装命令行 (extensions/cli/README.md)",
+          "url": "https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/extensions/cli/README.md"
+        }
+      ],
+      "fair_note": "原项目已在 GitHub 标为归档只读，且 2.0 架构中确实删掉了 PostHog 和 Sentry；问题是老测试集里有多达 52 处直接 skip，CLI 安装脚本里还用 curl 下载后直接丢给 bash，再嵌套下载另一个远端脚本执行。建议直接下载官方编译好的压缩包并核对哈希，不要用一键安装脚本；本轮仅基于锁定源码局部核查，暂未正式定级。",
+      "mitigation_cmds": "# 千万别直接运行官网上那行 curl | bash 一键脚本，建议去 Releases 页手下二进制压缩包核对校验和",
+      "canonical_record_sha256": "c91342f4f5eded4b1c1edca7d6cefae3333360ba4b27cdc517213a58d8477287",
+      "assessment_track": "static_source_only",
+      "effective_dimensions": {
+        "ship_truth": {
+          "state": "POOR",
+          "source": "static_source"
+        },
+        "claim_vs_code": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        },
+        "outbound_default": {
+          "state": "ADEQUATE",
+          "source": "static_source"
+        },
+        "secrets_and_install": {
+          "state": "MARGINAL",
+          "source": "static_source"
+        }
+      },
+      "preview_stars": 2
     }
   ]
 }
