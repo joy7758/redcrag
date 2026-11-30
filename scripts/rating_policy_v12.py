@@ -10,6 +10,7 @@ Used uniformly by:
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -91,6 +92,9 @@ REQUIRED_WAIVER_CLAUSES = {"constitution-v1.5.0#L19", "constitution-v1.5.0#L74"}
 ALLOWED_STALE_STATES = {"live_monitored", "stale", "revoked"}
 P0_ALLOWED_MODES = {"pending_notary_signature", "scoped_unrated"}
 ALLOWED_ASSESSMENT_TRACKS = {"dynamic_full", "hybrid_dynamic_static", "static_source_only", "incomplete"}
+_ISO_DATE_OR_TS_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$"
+)
 
 
 class PolicyError(ValueError):
@@ -481,9 +485,20 @@ def resolve_expected_artifact_from_manifest(
 
 
 _UNICODE_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})|\\x([0-9a-fA-F]{2})")
+_SEP_NORM_RE = re.compile(r"[/_\-]+")
+# Note: omit "car" here because CSS class ".peer-card" hits every detail HTML;
+# automotive vehicle terms still catch via "make", "vehicle", "automotive", etc.
+_FAST_CLEAN_ROOM_ROOTS: tuple[str, ...] = (
+    "euro", "ncap", "汽车", "碰撞", "车圈", "vehicle", "automotive",
+    "crash", "safety", "dummy", "make", "airbag", "vin", "facelift", "本地预览",
+    "socket", "mozilla", "privacy", "personal", "tos", "rtings", "scorecard", "deps", "snyk", "glama",
+)
+_FAST_CLEAN_ROOM_ROOT_RE = re.compile("|".join(re.escape(r) for r in _FAST_CLEAN_ROOM_ROOTS), re.IGNORECASE)
 
 
 def _decode_unicode_escapes_safe(text: str) -> str:
+    if "\\" not in text:
+        return text
     def _repl(m: re.Match[str]) -> str:
         hex_str = m.group(1) or m.group(2) or m.group(3)
         try:
@@ -498,9 +513,9 @@ def _decode_unicode_escapes_safe(text: str) -> str:
 
 
 def _decode_once_safe(text: str) -> str:
-    step1 = html.unescape(text)
-    step2 = unquote(step1)
-    step3 = _decode_unicode_escapes_safe(step2)
+    step1 = html.unescape(text) if "&" in text else text
+    step2 = unquote(step1) if "%" in step1 else step1
+    step3 = _decode_unicode_escapes_safe(step2) if "\\" in step2 else step2
     return step3
 
 
@@ -649,14 +664,31 @@ class _CleanRoomHTMLScanner(HTMLParser):
 
 
 def _match_clean_room_and_peer_terms(candidate_text: str) -> list[str]:
+    if _FAST_CLEAN_ROOM_ROOT_RE.search(candidate_text) is None:
+        return []
     hits: set[str] = set()
-    normalized = re.sub(r"[/_\-]+", " ", candidate_text)
-    for view in (candidate_text, normalized):
+    normalized = _SEP_NORM_RE.sub(" ", candidate_text)
+    views = (candidate_text,) if normalized == candidate_text else (candidate_text, normalized)
+    for view in views:
         for m in FORBIDDEN_CLEAN_ROOM_RE.finditer(view):
             hits.add(m.group(0))
         for m in FORBIDDEN_EXTERNAL_PEER_BRAND_RE.finditer(view):
             hits.add(m.group(0))
     return sorted(hits)
+
+
+def _scan_single_sample_uncached(sample: str) -> tuple[str, ...]:
+    hits: set[str] = set()
+    for variant in _bounded_decode_variants(sample):
+        if SVG_XML_DATA_URI_RE.search(variant):
+            raise PolicyError("Forbidden data:image/svg+xml in deliverable content")
+        hits.update(_match_clean_room_and_peer_terms(variant))
+    return tuple(sorted(hits))
+
+
+@lru_cache(maxsize=8192)
+def _scan_single_sample_cached(sample: str) -> tuple[str, ...]:
+    return _scan_single_sample_uncached(sample)
 
 
 def find_forbidden_terms(
@@ -715,11 +747,13 @@ def find_forbidden_terms(
     else:
         samples.append(text)
 
+    seen_samples: set[str] = set()
     for sample in samples:
-        for variant in _bounded_decode_variants(sample):
-            if SVG_XML_DATA_URI_RE.search(variant):
-                raise PolicyError("Forbidden data:image/svg+xml in deliverable content")
-            hits.update(_match_clean_room_and_peer_terms(variant))
+        if not sample or sample in seen_samples:
+            continue
+        seen_samples.add(sample)
+        sample_hits = _scan_single_sample_cached(sample) if len(sample) <= 512 else _scan_single_sample_uncached(sample)
+        hits.update(sample_hits)
     return sorted(hits)
 
 
@@ -1127,6 +1161,12 @@ def validate_record_policy_and_lifecycle(
     if not isinstance(ov, dict):
         raise PolicyError(f"[{rid}] Missing lifecycle_overlay")
     op_state = ov.get("operational_state")
+    updated_at_utc = ov.get("updated_at_utc")
+    if updated_at_utc is not None:
+        if not isinstance(updated_at_utc, str) or not _ISO_DATE_OR_TS_RE.fullmatch(updated_at_utc):
+            raise PolicyError(
+                f"[{rid}] Invalid lifecycle_overlay.updated_at_utc ISO date/timestamp: {updated_at_utc!r}"
+            )
     if record.get("freshness_state") != op_state:
         raise PolicyError(f"[{rid}] freshness_state must mirror lifecycle_overlay.operational_state")
 

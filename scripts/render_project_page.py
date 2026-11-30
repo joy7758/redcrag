@@ -27,6 +27,8 @@ from rating_policy_v12 import (
     validate_public_link_url,
 )
 
+MAX_PEER_CARDS = 12
+
 DIM_META: tuple[tuple[str, str], ...] = (
     ("ship_truth", "测真伪（仓库测试与构建真实度）"),
     ("claim_vs_code", "言行一致（文档承诺 vs 源码行为）"),
@@ -245,12 +247,23 @@ def render_project_detail_html(
     fair_clean = project_p0_public_text(fair_raw) if hide_unnotarized_text else fair_raw
     mitigation_raw = str(record.get("mitigation_cmds") or "# 暂无额外加固命令")
 
-    # Zone 7 peer comparison band + current page history links
-    peer_cards: list[str] = []
+    # Zone 7 peer comparison band (capped at MAX_PEER_CARDS to prevent O(N^2) HTML bloat) + current page history links
+    cur_category = str(record.get("category") or "")
+    same_cat_peers: list[dict[str, Any]] = []
+    other_cat_peers: list[dict[str, Any]] = []
     for peer in all_records:
         pslug = str(peer.get("slug") or "")
         if not SAFE_FDO_COMPONENT_RE.fullmatch(pslug) or pslug == slug:
             continue
+        if str(peer.get("category") or "") == cur_category:
+            same_cat_peers.append(peer)
+        else:
+            other_cat_peers.append(peer)
+    eligible_peers = same_cat_peers + other_cat_peers
+    selected_peers = eligible_peers[:MAX_PEER_CARDS]
+    peer_cards: list[str] = []
+    for peer in selected_peers:
+        pslug = str(peer.get("slug") or "")
         pdisp = compute_public_display_state(peer, output_depth="current", release_phase=release_phase)
         pstatus = f"{pdisp['display_stars']}/5 · {pdisp['status_label_zh']}" if pdisp["show_stars"] else pdisp["status_label_zh"]
         peer_cards.append(
@@ -259,6 +272,14 @@ def render_project_detail_html(
             f'  <span class="peer-cat">{_esc(peer.get("category") or "")}</span>'
             f'  <span class="peer-status">{_esc(pstatus)}</span>'
             f"</a>"
+        )
+    peer_more_html = ""
+    if len(eligible_peers) > MAX_PEER_CARDS:
+        peer_more_html = (
+            f'<p class="muted-note" style="margin-top:10px;">'
+            f'同类优先展示前 {MAX_PEER_CARDS} 项（其余 {len(eligible_peers) - MAX_PEER_CARDS} 项请参阅总目录） · '
+            f'<a href="{_esc(site_root_rel)}index.html#ratings-showcase">查看全部分类实测目录 →</a>'
+            f"</p>"
         )
 
     history_list_html = ""
@@ -511,6 +532,7 @@ def render_project_detail_html(
     <section class="panel" aria-label="Peer Comparison and Version History">
       <h2>Zone 7 · 同批横向对比带与版本历史</h2>
       <div class="peer-grid">{"".join(peer_cards)}</div>
+      {peer_more_html}
       {history_list_html}
     </section>
 

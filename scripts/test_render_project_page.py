@@ -13,7 +13,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from rating_policy_v12 import PolicyError
-from render_project_page import render_project_detail_html
+from render_project_page import MAX_PEER_CARDS, render_project_detail_html
 
 
 def _sample_records() -> list[dict]:
@@ -258,6 +258,31 @@ class TestRenderProjectPage(unittest.TestCase):
         dirty["headline_zh"] = "Compared with snyk report"
         with self.assertRaises(PolicyError):
             render_project_detail_html(dirty, all_records=recs, transparency_ledger=_LEDGER, release_phase="p0_archive")
+
+    def test_peer_cards_capped_and_prefer_same_category(self) -> None:
+        base_recs = _sample_records()
+        target = copy.deepcopy(base_recs[0])  # C2 Terminal CLIs
+        many: list[dict] = [target]
+        for idx in range(1, 30):
+            r = copy.deepcopy(base_recs[1] if idx % 2 else base_recs[0])
+            r["slug"] = f"tool-{idx:02d}"
+            r["id"] = f"tool-{idx:02d}-aaaaaaa"
+            r["repo"] = f"org/tool-{idx:02d}"
+            r["category"] = "C2 Terminal CLIs" if idx in (25, 27, 29) else "C4 Agent Frameworks"
+            many.append(r)
+
+        page = render_project_detail_html(
+            target,
+            all_records=many,
+            transparency_ledger=_LEDGER,
+            release_phase="p0_archive",
+            output_depth="current",
+        )
+        self.assertEqual(page.count('class="peer-card"'), MAX_PEER_CARDS)
+        # Same-category peers at tail indices (25, 27, 29) MUST beat earlier other-category peers
+        for same_slug in ("tool-25", "tool-27", "tool-29"):
+            self.assertIn(f"../{same_slug}/index.html", page)
+        self.assertIn("查看全部分类实测目录", page)
 
 
 if __name__ == "__main__":

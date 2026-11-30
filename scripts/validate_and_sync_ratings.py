@@ -19,10 +19,15 @@ Stage 2 (--stage post-review):
 from __future__ import annotations
 
 import argparse
+import csv
+import fcntl
+import gzip
 import io
 import json
 import os
 import re
+import secrets
+import stat
 import sys
 import tarfile
 from pathlib import Path
@@ -40,6 +45,8 @@ from rating_policy_v12 import (
     PolicyError,
     REPO_ROOT,
     SAFE_FDO_COMPONENT_RE,
+    _ISO_DATE_OR_TS_RE,
+    canonical_json_bytes,
     canonical_json_bytes_pretty,
     compute_record_canonical_digests,
     find_forbidden_terms,
@@ -76,8 +83,22 @@ P0_VISIBLE_FORBIDDEN_RE = re.compile(
 )
 
 CLEAN_ROOM_SCAN_TEXT_EXTS: frozenset[str] = frozenset({
-    ".html", ".md", ".json", ".svg", ".yml", ".yaml", ".jsonl", ".js", ".css", ".txt", ".xml", ".toml"
+    ".html", ".md", ".json", ".svg", ".yml", ".yaml", ".jsonl", ".csv", ".js", ".css", ".txt", ".xml", ".toml"
 })
+
+DEFAULT_EVIDENCE_DIR_REL = "reports/redcrag-series/batch-01-ratings/container-evidence"
+ARCHIVE_META_PUBLIC_KEYS: tuple[str, ...] = (
+    "archive_status",
+    "archived_at",
+    "reason",
+    "revocation_notice_ref",
+    "revoked_at_utc",
+    "superseded_by_id",
+    "original_release_phase",
+)
+CATALOG_LITE_DIM_SHORT_MAX_CHARS = 48
+CATALOG_LITE_HEADLINE_MAX_CHARS = 48
+MAX_GZIP_SCAN_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 
 REQUIRED_FROZEN_BASELINE_PATHS: frozenset[str] = frozenset({
     ".agents/rules/offloop-web-style-locked.md",
@@ -113,6 +134,316 @@ REQUIRED_FROZEN_BASELINE_PATHS: frozenset[str] = frozenset({
     "interop/tjs/receipt.go",
     "project-status.json",
 })
+
+FROZEN_SEAL_PATHS: frozenset[str] = REQUIRED_FROZEN_BASELINE_PATHS | frozenset({
+    "reports/redcrag-series/batch-01-ratings/release-attestation.json",
+    "reports/redcrag-series/batch-01-ratings/frozen-baseline-sha256.json",
+    "reports/redcrag-series/batch-01-ratings/v21-verification-evidence.md",
+    "reports/redcrag-series/batch-01-ratings/batch-01-audit-report.md",
+    "reports/redcrag-series/batch-02-ratings/release-attestation.json",
+    ".agents/rules/redcrag-v1-release-locked.md",
+    ".agents/rules/redcrag-v2-release-locked.md",
+    ".agents/rules/redcrag-v2-batch02-release-locked.md",
+    "interop/redcrag/ratings/index.json",
+    "interop/redcrag/ratings/published-camo-inventory.json",
+    "interop/redcrag/ratings/drift-events.jsonl",
+})
+FROZEN_SEAL_PREFIXES: tuple[str, ...] = (
+    "reports/redcrag-series/batch-02-ratings/",
+    "docs/reviews/",
+)
+FROZEN_SEAL_PATHS_LOWER: frozenset[str] = frozenset(p.lower() for p in FROZEN_SEAL_PATHS)
+FROZEN_SEAL_PREFIXES_LOWER: tuple[str, ...] = tuple(p.lower() for p in FROZEN_SEAL_PREFIXES)
+
+
+def _resolve_stage2_candidate(repo_root: Path, repo_res: Path, raw_path: Path, label: str) -> Path:
+    repo_raw_abs = Path(os.path.abspath(str(repo_root)))
+    cand_abs = Path(os.path.abspath(str(raw_path if raw_path.is_absolute() else (repo_res / raw_path))))
+    rel: Path | None = None
+    for base in (repo_res, repo_raw_abs):
+        try:
+            rel = cand_abs.relative_to(base)
+            break
+        except ValueError:
+            continue
+    if rel is None or not rel.parts:
+        raise PolicyError(f"{label} must stay inside repo_root: {cand_abs}")
+    cur = repo_res
+    for part in rel.parts:
+        if part in ("", ".", ".."):
+            raise PolicyError(f"{label} invalid path component: {part!r}")
+        cur = cur / part
+        if os.path.lexists(cur) and cur.is_symlink():
+            raise PolicyError(f"{label} symlink forbidden at: {cur}")
+    return cur
+
+
+def _collect_frozen_inodes(repo_res: Path) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    frozen_file_ids: set[tuple[int, int]] = set()
+    frozen_dir_ids: set[tuple[int, int]] = set()
+    for rel in FROZEN_SEAL_PATHS:
+        p = repo_res / rel
+        if os.path.lexists(p):
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                frozen_dir_ids.add((st.st_dev, st.st_ino))
+            else:
+                frozen_file_ids.add((st.st_dev, st.st_ino))
+    for pref in FROZEN_SEAL_PREFIXES:
+        d = repo_res / pref.rstrip("/")
+        if os.path.lexists(d):
+            st_d = os.lstat(d)
+            if stat.S_ISDIR(st_d.st_mode):
+                frozen_dir_ids.add((st_d.st_dev, st_d.st_ino))
+                for root_dir, dirnames, filenames in os.walk(d, followlinks=False):
+                    rp = Path(root_dir)
+                    for dn in dirnames:
+                        st_sub = os.lstat(rp / dn)
+                        if stat.S_ISDIR(st_sub.st_mode):
+                            frozen_dir_ids.add((st_sub.st_dev, st_sub.st_ino))
+                    for fn in filenames:
+                        st_fn = os.lstat(rp / fn)
+                        frozen_file_ids.add((st_fn.st_dev, st_fn.st_ino))
+            else:
+                frozen_file_ids.add((st_d.st_dev, st_d.st_ino))
+    return frozen_file_ids, frozen_dir_ids
+
+
+def _ancestor_identity_key(repo_res: Path, cand: Path) -> tuple[int, int, tuple[str, ...]]:
+    cur = cand
+    tail: list[str] = []
+    while True:
+        if os.path.lexists(cur):
+            st = os.lstat(cur)
+            return (st.st_dev, st.st_ino, tuple(p.lower() for p in reversed(tail)))
+        if cur == repo_res or cur.parent == cur:
+            st = os.lstat(repo_res)
+            return (st.st_dev, st.st_ino, tuple(p.lower() for p in cand.relative_to(repo_res).parts))
+        tail.append(cur.name)
+        cur = cur.parent
+
+
+def _resolve_and_guard_stage2_outputs(
+    repo_root: Path,
+    repo_res: Path,
+    attestation_out: Path | None,
+    lock_rule_out: Path | None,
+) -> tuple[Path, Path, set[tuple[int, int]], set[tuple[int, int]]]:
+    if attestation_out is None or lock_rule_out is None:
+        raise PolicyError(
+            "--stage post-review requires explicit non-frozen --attestation-out and --lock-rule-out"
+        )
+    att_path = _resolve_stage2_candidate(repo_root, repo_res, attestation_out, "--attestation-out")
+    lock_path = _resolve_stage2_candidate(repo_root, repo_res, lock_rule_out, "--lock-rule-out")
+    frozen_file_ids, frozen_dir_ids = _collect_frozen_inodes(repo_res)
+
+    for label_out, cand_p in (("--attestation-out", att_path), ("--lock-rule-out", lock_path)):
+        cand_rel = cand_p.relative_to(repo_res).as_posix()
+        cand_lower = cand_rel.lower()
+        if cand_lower in FROZEN_SEAL_PATHS_LOWER or cand_lower.startswith(FROZEN_SEAL_PREFIXES_LOWER):
+            raise PolicyError(f"{label_out} refuses to overwrite frozen seal/baseline path: {cand_rel}")
+        anc = cand_p.parent
+        while True:
+            if os.path.lexists(anc):
+                st_anc = os.lstat(anc)
+                if (st_anc.st_dev, st_anc.st_ino) in frozen_dir_ids:
+                    raise PolicyError(f"{label_out} refuses to overwrite frozen seal/baseline directory: {cand_rel}")
+            if anc == repo_res or anc.parent == anc:
+                break
+            anc = anc.parent
+        if os.path.lexists(cand_p):
+            st_c = os.lstat(cand_p)
+            if not stat.S_ISREG(st_c.st_mode):
+                raise PolicyError(f"{label_out} refuses to overwrite non-regular file: {cand_rel}")
+            if (st_c.st_dev, st_c.st_ino) in frozen_file_ids:
+                raise PolicyError(f"{label_out} refuses to overwrite frozen file inode: {cand_rel}")
+
+    att_rel = att_path.relative_to(repo_res).as_posix()
+    lock_rel = lock_path.relative_to(repo_res).as_posix()
+    if (
+        att_rel.lower() == lock_rel.lower()
+        or os.path.normcase(str(att_path)) == os.path.normcase(str(lock_path))
+        or _ancestor_identity_key(repo_res, att_path) == _ancestor_identity_key(repo_res, lock_path)
+    ):
+        raise PolicyError("--attestation-out and --lock-rule-out must point to distinct files")
+    if os.path.lexists(att_path) and os.path.lexists(lock_path):
+        st_a = os.lstat(att_path)
+        st_l = os.lstat(lock_path)
+        if (st_a.st_dev, st_a.st_ino) == (st_l.st_dev, st_l.st_ino):
+            raise PolicyError("--attestation-out and --lock-rule-out must point to distinct files (same inode)")
+
+    for label_out, cand_p in (("--attestation-out", att_path), ("--lock-rule-out", lock_path)):
+        if os.path.lexists(cand_p):
+            cand_rel = cand_p.relative_to(repo_res).as_posix()
+            raise PolicyError(
+                f"{label_out} refuses to overwrite existing file (Stage 2 outputs are immutable create-only): {cand_rel}"
+            )
+
+    return att_path, lock_path, frozen_file_ids, frozen_dir_ids
+
+
+def _assert_safe_stage2_parent_dirfd(fd: int, *, frozen_dir_ids: set[tuple[int, int]], label: str, seg: str) -> tuple[int, int]:
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise PolicyError(f"{label} parent is not a directory: {seg!r}")
+    if (st.st_dev, st.st_ino) in frozen_dir_ids:
+        raise PolicyError(f"{label} refuses to overwrite frozen seal/baseline directory")
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        raise PolicyError(f"{label} parent directory must be owned by current operator UID ({st.st_uid} != {os.geteuid()})")
+    if st.st_mode & 0o022:
+        raise PolicyError(
+            f"{label} parent directory must not be group/world-writable (mode={oct(stat.S_IMODE(st.st_mode))})"
+        )
+    return st.st_dev, st.st_ino
+
+
+def _open_dirfd_nofollow_ensure(
+    repo_res: Path,
+    dir_parts: tuple[str, ...],
+    *,
+    frozen_dir_ids: set[tuple[int, int]],
+    label: str,
+) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    cur_fd = os.open(str(repo_res), flags)
+    try:
+        _assert_safe_stage2_parent_dirfd(cur_fd, frozen_dir_ids=frozen_dir_ids, label=label, seg=".")
+        for seg in dir_parts:
+            try:
+                next_fd = os.open(seg, flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(seg, 0o755, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(seg, flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+            _assert_safe_stage2_parent_dirfd(cur_fd, frozen_dir_ids=frozen_dir_ids, label=label, seg=seg)
+        return cur_fd
+    except Exception:
+        os.close(cur_fd)
+        raise
+
+
+def _rollback_owned_leaf_in_dirfd(parent_fd: int, leaf: str, expected_inode: tuple[int, int]) -> None:
+    try:
+        st = os.lstat(leaf, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == expected_inode:
+        os.unlink(leaf, dir_fd=parent_fd)
+        try:
+            os.fsync(parent_fd)
+        except OSError:
+            pass
+
+
+def _write_stage2_file_create_only_in_dirfd(
+    parent_fd: int,
+    leaf: str,
+    target_rel: str,
+    data: bytes,
+    *,
+    frozen_file_ids: set[tuple[int, int]],
+    forbid_inodes: set[tuple[int, int]] | frozenset[tuple[int, int]] = frozenset(),
+    created_leaves: list[tuple[int, str, tuple[int, int]]] | None = None,
+    label: str,
+) -> tuple[str, tuple[int, int], bytes]:
+    try:
+        st_dst = os.lstat(leaf, dir_fd=parent_fd)
+    except FileNotFoundError:
+        st_dst = None
+    if st_dst is not None:
+        if stat.S_ISLNK(st_dst.st_mode):
+            raise PolicyError(f"{label} symlink forbidden at: {target_rel}")
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise PolicyError(f"{label} refuses to overwrite non-regular file: {target_rel}")
+        dst_id = (st_dst.st_dev, st_dst.st_ino)
+        if dst_id in frozen_file_ids:
+            raise PolicyError(f"{label} refuses to overwrite frozen file inode: {target_rel}")
+        if dst_id in forbid_inodes:
+            raise PolicyError(f"{label} and peer output must point to distinct files (same inode)")
+        raise PolicyError(f"{label} refuses to overwrite existing file (Stage 2 outputs are immutable create-only): {target_rel}")
+
+    tmp_name = f".{leaf}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    linked = False
+    tmp_unlinked = False
+    tmp_id: tuple[int, int] | None = None
+    tmp_entry: tuple[int, str, tuple[int, int]] | None = None
+    try:
+        try:
+            tmp_fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent_fd)
+            try:
+                view = memoryview(data)
+                written = 0
+                while written < len(view):
+                    n = os.write(tmp_fd, view[written:])
+                    if n <= 0:
+                        raise PolicyError(f"{label} short write")
+                    written += n
+                os.fsync(tmp_fd)
+                st_tmp = os.fstat(tmp_fd)
+                tmp_id = (st_tmp.st_dev, st_tmp.st_ino)
+            finally:
+                os.close(tmp_fd)
+
+            if tmp_id is None:
+                raise PolicyError(f"{label} internal missing staging inode")
+            tmp_entry = (parent_fd, tmp_name, tmp_id)
+            if created_leaves is not None:
+                created_leaves.append(tmp_entry)
+
+            try:
+                os.link(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError as exc:
+                raise PolicyError(
+                    f"{label} concurrent or pre-existing target detected at atomic linkat commit (existing file untouched): {target_rel}"
+                ) from exc
+            linked = True
+            if created_leaves is not None:
+                created_leaves.append((parent_fd, leaf, tmp_id))
+        finally:
+            try:
+                os.unlink(tmp_name, dir_fd=parent_fd)
+                tmp_unlinked = True
+                if created_leaves is not None and tmp_entry is not None and tmp_entry in created_leaves:
+                    created_leaves.remove(tmp_entry)
+            except FileNotFoundError:
+                tmp_unlinked = True
+                if created_leaves is not None and tmp_entry is not None and tmp_entry in created_leaves:
+                    created_leaves.remove(tmp_entry)
+            except OSError as exc:
+                if linked:
+                    raise PolicyError(f"{label} failed to unlink staging temp file after linkat commit: {exc}") from exc
+
+        os.fsync(parent_fd)
+
+        rb_fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=parent_fd)
+        try:
+            st_rb = os.fstat(rb_fd)
+            if not stat.S_ISREG(st_rb.st_mode) or (st_rb.st_dev, st_rb.st_ino) != tmp_id or st_rb.st_nlink != 1:
+                raise PolicyError(f"{label} post-linkat inode/nlink verification failed: {target_rel}")
+            chunks: list[bytes] = []
+            while True:
+                buf = os.read(rb_fd, 65536)
+                if not buf:
+                    break
+                chunks.append(buf)
+            rb = b"".join(chunks)
+            if rb != data:
+                raise PolicyError(f"{label} post-linkat readback mismatch: {target_rel}")
+            return sha256_hex(rb), tmp_id, rb
+        finally:
+            os.close(rb_fd)
+    except Exception:
+        if created_leaves is None and tmp_id is not None:
+            if not tmp_unlinked:
+                _rollback_owned_leaf_in_dirfd(parent_fd, tmp_name, tmp_id)
+            if linked:
+                _rollback_owned_leaf_in_dirfd(parent_fd, leaf, tmp_id)
+        raise
+
 
 AUTHOR_CONFLICT_ALIASES: tuple[str, ...] = (
     "workbuddy",
@@ -176,46 +507,334 @@ def _extract_runtime_summary(ev: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def build_site_payload(
+def resolve_evidence_relpath(
+    record: dict[str, Any],
+    *,
+    is_history: bool = False,
+    default_evidence_dir_rel: str = DEFAULT_EVIDENCE_DIR_REL,
+) -> str:
+    """Single deterministic repo-root-relative evidence path resolver shared by Stage 1, receipt binding, and L3."""
+    explicit = record.get("evidence_relpath")
+    if explicit is not None:
+        if not isinstance(explicit, str) or not explicit or explicit != explicit.strip():
+            raise PolicyError(f"[{record.get('id')}] Invalid explicit evidence_relpath: {explicit!r}")
+        parts = validate_safe_rel_path(explicit)
+        norm = "/".join(parts)
+        if not norm.startswith("reports/redcrag-series/") or not norm.endswith(".json"):
+            raise PolicyError(f"[{record.get('id')}] evidence_relpath must stay under reports/redcrag-series/*.json: {norm!r}")
+        return norm
+
+    base_parts = validate_safe_rel_path(default_evidence_dir_rel)
+    base_rel = "/".join(base_parts)
+    slug = str(record.get("slug") or "")
+    if not SAFE_FDO_COMPONENT_RE.fullmatch(slug):
+        raise PolicyError(f"Invalid slug while resolving default evidence path: {slug!r}")
+    if is_history:
+        rid = str(record.get("id") or "")
+        if not SAFE_FDO_COMPONENT_RE.fullmatch(rid):
+            raise PolicyError(f"Invalid id while resolving default historical evidence path: {rid!r}")
+        return f"{base_rel}/history/{slug}/{rid}.json"
+    return f"{base_rel}/{slug}.json"
+
+
+def _trim_summary(text: Any, max_chars: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    s = re.sub(r"\s+", " ", text).strip()
+    if len(s) <= max_chars:
+        return s
+    return s[: max(1, max_chars - 1)].rstrip() + "…"
+
+
+def _derive_signal_flags(ev: dict[str, Any] | None) -> dict[str, bool | int | None]:
+    if not isinstance(ev, dict):
+        return {"dnt_supported": None, "has_curl_pipe": None, "skip_count": None}
+    so = ev.get("static_observations") if isinstance(ev.get("static_observations"), dict) else {}
+    si = ev.get("secrets_and_install") if isinstance(ev.get("secrets_and_install"), dict) else {}
+    d2 = ev.get("d2_test") if isinstance(ev.get("d2_test"), dict) else {}
+
+    dnt_supported: bool | None = None
+    if isinstance(so.get("dnt_env_refs"), int) and not isinstance(so.get("dnt_env_refs"), bool):
+        dnt_supported = so["dnt_env_refs"] > 0
+    elif isinstance(so.get("observed_dnt_file_count"), int) and not isinstance(so.get("observed_dnt_file_count"), bool):
+        dnt_supported = so["observed_dnt_file_count"] > 0
+
+    has_curl_pipe: bool | None = None
+    unv_pipe = si.get("unverified_pipe_to_shell_scripts")
+    obs_pipe = so.get("observed_curl_pipe_count")
+    if isinstance(unv_pipe, int) and not isinstance(unv_pipe, bool):
+        has_curl_pipe = unv_pipe > 0
+    elif isinstance(obs_pipe, int) and not isinstance(obs_pipe, bool):
+        has_curl_pipe = obs_pipe > 0
+
+    skip_count: int | None = None
+    for cand in (
+        d2.get("skipped"),
+        so.get("observed_skip_count"),
+        so.get("observed_ts_skip_count"),
+    ):
+        if isinstance(cand, int) and not isinstance(cand, bool):
+            skip_count = cand
+            break
+    if skip_count is None and isinstance(so.get("static_skip_inventory"), list):
+        skip_count = len(so["static_skip_inventory"])
+
+    return {
+        "dnt_supported": dnt_supported,
+        "has_curl_pipe": has_curl_pipe,
+        "skip_count": skip_count,
+    }
+
+
+def _project_public_archive_meta(archive_meta: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(archive_meta, dict):
+        return {}
+    return {
+        key: archive_meta[key]
+        for key in ARCHIVE_META_PUBLIC_KEYS
+        if key in archive_meta and archive_meta[key] is not None
+    }
+
+
+def _csv_safe_cell(val: str) -> str:
+    if "\r" in val or "\n" in val or "\x00" in val:
+        raise PolicyError(f"CSV cell contains illegal control character: {val!r}")
+    stripped = val.lstrip(" \t")
+    if val.startswith("\t") or (stripped and stripped[0] in ("=", "+", "-", "@")):
+        return "'" + val
+    return val
+
+
+def _validate_iso_ts(val: Any, *, label: str) -> str:
+    if not isinstance(val, str) or not _ISO_DATE_OR_TS_RE.fullmatch(val):
+        raise PolicyError(f"Invalid ISO date/timestamp for {label}: {val!r}")
+    return val
+
+
+def build_layered_derived_files(
+    *,
     index_data: dict[str, Any],
     evidence_by_slug: dict[str, dict[str, Any]],
-    historical_evidence_by_id: dict[str, dict[str, Any]] | None = None,
+    expected_site_files: dict[str, bytes],
 ) -> dict[str, Any]:
-    """Build sanitized site-embedded payload combining index records & historical_records with audited evidence."""
-    hist_raw = index_data.get("historical_records")
-    if not isinstance(hist_raw, list):
-        raise PolicyError("ratings/index.json must explicitly declare top-level list 'historical_records'")
-    payload: dict[str, Any] = {
-        "schema_version": index_data.get("schema_version"),
+    """Deterministically derive catalog-lite.json, modified.csv, and all.jsonl.gz from verified inputs."""
+    records = index_data.get("records")
+    hist_list = index_data.get("historical_records")
+    if not isinstance(records, list) or not isinstance(hist_list, list):
+        raise PolicyError("index_data must include records[] and historical_records[]")
+
+    catalog_records: list[dict[str, Any]] = []
+    csv_rows: list[tuple[str, str, str, str, str, str, str, str]] = []
+    jsonl_entries: list[tuple[int, str, str, dict[str, Any]]] = []
+    default_updated_at = _validate_iso_ts(index_data.get("updated_at"), label="index.updated_at")
+
+    for rec in records:
+        slug = str(rec["slug"])
+        rid = str(rec["id"])
+        rec_rel = f"projects/{slug}/record.json"
+        if rec_rel not in expected_site_files:
+            raise PolicyError(f"Missing verified FDO record.json bytes for {slug!r}")
+        rec_file_sha = sha256_hex(expected_site_files[rec_rel])
+        ov = rec.get("lifecycle_overlay") if isinstance(rec.get("lifecycle_overlay"), dict) else {}
+        sig = _derive_signal_flags(evidence_by_slug.get(slug))
+        dims_lite: dict[str, dict[str, Any]] = {}
+        for dk in ("ship_truth", "claim_vs_code", "outbound_default", "secrets_and_install"):
+            dv = (rec.get("dimensions") or {}).get(dk) or {}
+            dims_lite[dk] = {
+                "state": dv.get("state") or dv.get("status") or "NOT_TESTED",
+            }
+
+        catalog_records.append({
+            "id": rid,
+            "slug": slug,
+            "repo": rec.get("repo"),
+            "short_sha": rec.get("short_sha"),
+            "tested_month": rec.get("tested_month"),
+            "category": rec.get("category"),
+            "ecosystem": rec.get("ecosystem"),
+            "license": rec.get("license"),
+            "stars_snapshot": rec.get("stars_snapshot"),
+            "assessment_track": rec.get("assessment_track"),
+            "rating_mode": rec.get("rating_mode"),
+            "official_stars": rec.get("official_stars"),
+            "freshness_state": rec.get("freshness_state"),
+            "dimensions": dims_lite,
+            "dnt_supported": sig["dnt_supported"],
+            "has_curl_pipe": sig["has_curl_pipe"],
+            "skip_count": sig["skip_count"],
+            "headline_zh": _trim_summary(rec.get("headline_zh") or "", CATALOG_LITE_HEADLINE_MAX_CHARS),
+            "record_json_sha256": rec_file_sha,
+            "canonical_record_sha256": rec.get("canonical_record_sha256"),
+        })
+
+        csha = str(rec.get("commit_sha") or rec.get("tested_commit_sha") or "")
+        updated_at = _validate_iso_ts(
+            ov.get("updated_at_utc") if ov.get("updated_at_utc") is not None else default_updated_at,
+            label=f"[{rid}].updated_at",
+        )
+        csv_rows.append((
+            slug,
+            rid,
+            csha,
+            updated_at,
+            str(rec.get("assessment_track") or ""),
+            str(rec.get("rating_mode") or ""),
+            str(rec.get("canonical_record_sha256") or ""),
+            rec_file_sha,
+        ))
+
+        line_obj = dict(rec)
+        line_obj["record_depth"] = "current"
+        line_obj["record_json_sha256"] = rec_file_sha
+        jsonl_entries.append((0, slug, rid, line_obj))
+
+    historical_index: dict[str, dict[str, Any]] = {}
+    for item in hist_list:
+        hrec = item["record"]
+        hmeta = item["archive_meta"]
+        hslug = str(hrec["slug"])
+        hid = str(hrec["id"])
+        h_rel = f"projects/{hslug}/history/{hid}/record.json"
+        if h_rel not in expected_site_files:
+            raise PolicyError(f"Missing verified historical FDO record.json bytes for {hid!r}")
+        h_file_sha = sha256_hex(expected_site_files[h_rel])
+        proj_meta = _project_public_archive_meta(hmeta)
+        historical_index[hid] = {
+            "id": hid,
+            "slug": hslug,
+            "path": h_rel,
+            "record_json_sha256": h_file_sha,
+            "canonical_record_sha256": hrec.get("canonical_record_sha256"),
+            "archive_meta": proj_meta,
+        }
+
+        h_ov = hrec.get("lifecycle_overlay") if isinstance(hrec.get("lifecycle_overlay"), dict) else {}
+        h_csha = str(hrec.get("commit_sha") or hrec.get("tested_commit_sha") or "")
+        raw_h_updated = (
+            proj_meta.get("archived_at")
+            if proj_meta.get("archived_at") is not None
+            else (h_ov.get("updated_at_utc") if h_ov.get("updated_at_utc") is not None else default_updated_at)
+        )
+        h_updated = _validate_iso_ts(raw_h_updated, label=f"[{hid}].updated_at")
+        csv_rows.append((
+            hslug,
+            hid,
+            h_csha,
+            h_updated,
+            str(hrec.get("assessment_track") or ""),
+            str(hrec.get("rating_mode") or ""),
+            str(hrec.get("canonical_record_sha256") or ""),
+            h_file_sha,
+        ))
+
+        h_line_obj = dict(hrec)
+        h_line_obj["record_depth"] = "history"
+        h_line_obj["record_json_sha256"] = h_file_sha
+        h_line_obj["archive_meta"] = proj_meta
+        jsonl_entries.append((1, hslug, hid, h_line_obj))
+
+    catalog_obj = {
+        "schema_version": "redcrag-catalog-lite/1.0",
         "protocol_version": index_data.get("protocol_version"),
         "release_phase": index_data.get("release_phase"),
         "updated_at": index_data.get("updated_at"),
         "transparency_ledger": index_data.get("transparency_ledger", {}),
-        "historical_records": [],
-        "records": [],
+        "records": catalog_records,
+        "historical_index": historical_index,
     }
-    for rec in index_data.get("records", []):
-        slug = rec.get("slug", "")
-        ev = evidence_by_slug.get(slug, {})
-        enriched = dict(rec)
-        rs = _extract_runtime_summary(ev)
-        if rs is not None:
-            enriched["runtime_summary"] = rs
-        payload["records"].append(enriched)
+    catalog_lite_bytes = canonical_json_bytes(catalog_obj) + b"\n"
 
-    hev_map = historical_evidence_by_id or {}
-    for item in hist_raw:
-        if not isinstance(item, dict) or not isinstance(item.get("record"), dict) or not isinstance(item.get("archive_meta"), dict):
-            raise PolicyError("Each historical_records entry must be {'record': {...}, 'archive_meta': {...}}")
-        h_rec = dict(item["record"])
-        h_meta = dict(item["archive_meta"])
-        hid = str(h_rec.get("id") or "")
-        hev = hev_map.get(hid, {})
-        hrs = _extract_runtime_summary(hev)
-        if hrs is not None:
-            h_rec["runtime_summary"] = hrs
-        payload["historical_records"].append({"record": h_rec, "archive_meta": h_meta})
-    return payload
+    csv_buf = io.StringIO(newline="")
+    writer = csv.writer(csv_buf, lineterminator="\n")
+    writer.writerow([
+        "slug",
+        "id",
+        "commit_sha",
+        "updated_at",
+        "assessment_track",
+        "rating_mode",
+        "canonical_record_sha256",
+        "record_json_sha256",
+    ])
+    for row in sorted(csv_rows, key=lambda r: (r[0], r[1])):
+        writer.writerow([_csv_safe_cell(str(cell)) for cell in row])
+    modified_csv_bytes = csv_buf.getvalue().encode("utf-8")
+
+    jsonl_lines = [
+        canonical_json_bytes(obj)
+        for _depth_ord, _s, _i, obj in sorted(jsonl_entries, key=lambda item: (item[0], item[1], item[2]))
+    ]
+    jsonl_raw = b"\n".join(jsonl_lines) + (b"\n" if jsonl_lines else b"")
+    gz_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buf, compresslevel=9, mtime=0) as gz:
+        gz.write(jsonl_raw)
+    all_jsonl_gz_bytes = gz_buf.getvalue()
+
+    return {
+        "catalog_lite_bytes": catalog_lite_bytes,
+        "catalog_lite_sha256": sha256_hex(catalog_lite_bytes),
+        "modified_csv_bytes": modified_csv_bytes,
+        "modified_csv_sha256": sha256_hex(modified_csv_bytes),
+        "all_jsonl_gz_bytes": all_jsonl_gz_bytes,
+        "all_jsonl_gz_sha256": sha256_hex(all_jsonl_gz_bytes),
+    }
+
+
+def attach_derived_files(
+    expected_site_files: dict[str, bytes],
+    expected_interop_files: dict[str, bytes],
+    derived: dict[str, Any],
+) -> None:
+    """Attach identically computed derived files to both site and interop expected byte maps."""
+    for rel, key in (
+        ("ratings/catalog-lite.json", "catalog_lite_bytes"),
+        ("ratings/modified.csv", "modified_csv_bytes"),
+        ("ratings/all.jsonl.gz", "all_jsonl_gz_bytes"),
+    ):
+        raw = derived[key]
+        expected_site_files[rel] = raw
+        expected_interop_files[rel] = raw
+
+
+def build_site_payload(
+    index_data: dict[str, Any],
+    evidence_by_slug: dict[str, dict[str, Any]],
+    historical_evidence_by_id: dict[str, dict[str, Any]] | None = None,
+    *,
+    catalog_lite_sha256: str | None = None,
+    catalog_lite_rel: str = "ratings/catalog-lite.json",
+    modified_csv_sha256: str | None = None,
+    all_jsonl_gz_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Build lightweight site bootstrap payload (zero full records[] injection; locks catalog-lite digest)."""
+    hist_raw = index_data.get("historical_records")
+    recs_raw = index_data.get("records")
+    if not isinstance(hist_raw, list):
+        raise PolicyError("ratings/index.json must explicitly declare top-level list 'historical_records'")
+    if not isinstance(recs_raw, list):
+        raise PolicyError("ratings/index.json must explicitly declare top-level list 'records'")
+    _ = evidence_by_slug, historical_evidence_by_id
+    for label, digest in (
+        ("catalog_lite_sha256", catalog_lite_sha256),
+        ("modified_csv_sha256", modified_csv_sha256),
+        ("all_jsonl_gz_sha256", all_jsonl_gz_sha256),
+    ):
+        if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise PolicyError(f"Invalid 64-hex {label}: {digest!r}")
+    return {
+        "schema_version": "redcrag-site-bootstrap/3.0",
+        "index_schema_version": index_data.get("schema_version"),
+        "protocol_version": index_data.get("protocol_version"),
+        "release_phase": index_data.get("release_phase"),
+        "updated_at": index_data.get("updated_at"),
+        "transparency_ledger": index_data.get("transparency_ledger", {}),
+        "record_count": len(recs_raw),
+        "historical_record_count": len(hist_raw),
+        "catalog_lite_rel": catalog_lite_rel,
+        "catalog_lite_sha256": catalog_lite_sha256,
+        "modified_csv_sha256": modified_csv_sha256,
+        "all_jsonl_gz_sha256": all_jsonl_gz_sha256,
+    }
 
 
 def inject_html_data(html_text: str, payload: dict[str, Any]) -> str:
@@ -317,6 +936,8 @@ def compute_site_deploy_manifest(
     # gh_pages_site mappings
     _add_site("index.html", "index.html")
     _add_interop_to_target(gh_pages_files, "ratings/index.json", "ratings/index.json")
+    for derived_rel in ("ratings/catalog-lite.json", "ratings/modified.csv", "ratings/all.jsonl.gz"):
+        _add_site(derived_rel, derived_rel)
     _add_interop_to_target(gh_pages_files, "PROTOCOL.md", "PROTOCOL.md")
     for inst_name in ("install.sh", "install.ps1"):
         inst_p = interop_res / inst_name
@@ -345,6 +966,8 @@ def compute_site_deploy_manifest(
     # github_main_repo mappings
     _add_interop_to_target(main_repo_files, "PROTOCOL.md", "PROTOCOL.md")
     _add_interop_to_target(main_repo_files, "ratings/index.json", "ratings/index.json")
+    for derived_rel in ("ratings/catalog-lite.json", "ratings/modified.csv", "ratings/all.jsonl.gz"):
+        _add_interop_to_target(main_repo_files, derived_rel, derived_rel)
     _add_interop_to_target(main_repo_files, "ratings/published-camo-inventory.json", "ratings/published-camo-inventory.json")
     _add_interop_to_target(main_repo_files, "ratings/drift-events.jsonl", "ratings/drift-events.jsonl")
     _add_interop_to_target(main_repo_files, ".github/workflows/freshness-monitor.yml", ".github/workflows/freshness-monitor.yml")
@@ -408,6 +1031,7 @@ def required_review_artifact_paths(
     *,
     historical_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     precomputed_hashes: dict[str, str] | None = None,
+    default_evidence_dir_rel: str = DEFAULT_EVIDENCE_DIR_REL,
 ) -> dict[str, str]:
     """Return every release-critical file whose SHA-256 MUST be bound inside Stage 2/3 review receipts."""
     req: dict[str, str] = {}
@@ -423,17 +1047,21 @@ def required_review_artifact_paths(
         "reports/redcrag-series/batch-01-ratings/batch-01-audit-report.md",
         "reports/redcrag-series/batch-01-ratings/frozen-baseline-sha256.json",
         "reports/redcrag-series/batch-01-ratings/v21-verification-evidence.md",
+        "reports/redcrag-series/v3-phase31/v3-phase31-verification-evidence.md",
+        "docs/plans/2026-11-30-redcrag-v3-phase31-execution-spec.md",
+        "docs/reviews/2026-11-30-redcrag-v3-phase31-budget-amendment-prebuild-r4.md",
     ]
     for rec in records:
-        slug = str(rec.get("slug") or "")
-        if slug:
-            extra_rels.append(f"reports/redcrag-series/batch-01-ratings/container-evidence/{slug}.json")
+        if rec.get("slug"):
+            extra_rels.append(
+                resolve_evidence_relpath(rec, is_history=False, default_evidence_dir_rel=default_evidence_dir_rel)
+            )
     for h_entry in historical_records:
         h_rec = h_entry.get("record") or {}
-        h_slug = str(h_rec.get("slug") or "")
-        h_id = str(h_rec.get("id") or "")
-        if h_slug and h_id:
-            extra_rels.append(f"reports/redcrag-series/batch-01-ratings/container-evidence/history/{h_slug}/{h_id}.json")
+        if h_rec.get("slug") and h_rec.get("id"):
+            extra_rels.append(
+                resolve_evidence_relpath(h_rec, is_history=True, default_evidence_dir_rel=default_evidence_dir_rel)
+            )
 
     for rel in extra_rels:
         if precomputed_hashes and rel in precomputed_hashes:
@@ -644,7 +1272,46 @@ def parse_and_verify_three_party_receipt(rcpt_txt: str, required_artifacts: dict
     return bound_map
 
 
-def _scan_text_view(path_hint: str, raw_bytes: bytes) -> None:
+def _bounded_gunzip_bytes(
+    raw_gz: bytes,
+    *,
+    max_bytes: int = MAX_GZIP_SCAN_DECOMPRESSED_BYTES,
+    label: str = "gzip",
+) -> bytes:
+    """Safely decompress gzip bytes with a strict byte ceiling to block zip bombs."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw_gz), mode="rb") as gz:
+            while True:
+                part = gz.read(65536)
+                if not part:
+                    break
+                total += len(part)
+                if total > max_bytes:
+                    raise PolicyError(f"Gzip decompressed payload exceeds cap ({max_bytes} B) for {label}")
+                chunks.append(part)
+    except PolicyError:
+        raise
+    except Exception as exc:
+        raise PolicyError(f"Malformed gzip payload in {label}: {exc}") from exc
+    return b"".join(chunks)
+
+
+def _scan_text_view(path_hint: str, raw_bytes: bytes, *, release_phase: str | None = None) -> None:
+    lower_hint = path_hint.lower()
+    if lower_hint.endswith(".jsonl.gz"):
+        decompressed = _bounded_gunzip_bytes(raw_bytes, label=path_hint)
+        txt = decompressed.decode("utf-8", errors="strict")
+        hits = find_forbidden_terms(txt, is_jsonl=True, path_hint=path_hint)
+        if hits:
+            raise PolicyError(f"Clean-room forbidden terms found in {path_hint}: {hits}")
+        if release_phase == "p0_archive":
+            m_p0 = P0_VISIBLE_FORBIDDEN_RE.search(txt)
+            if m_p0:
+                raise PolicyError(f"Forbidden P0 visible wording in {path_hint}: {m_p0.group(0)!r}")
+        return
+
     ext = Path(path_hint).suffix.lower()
     if ext not in CLEAN_ROOM_SCAN_TEXT_EXTS:
         return
@@ -659,6 +1326,10 @@ def _scan_text_view(path_hint: str, raw_bytes: bytes) -> None:
     )
     if hits:
         raise PolicyError(f"Clean-room forbidden terms found in {path_hint}: {hits}")
+    if release_phase == "p0_archive" and (ext == ".csv" or lower_hint.endswith("ratings/catalog-lite.json")):
+        m_p0 = P0_VISIBLE_FORBIDDEN_RE.search(txt)
+        if m_p0:
+            raise PolicyError(f"Forbidden P0 visible wording in {path_hint}: {m_p0.group(0)!r}")
 
 
 def _scan_deliverables_clean_room(
@@ -666,6 +1337,7 @@ def _scan_deliverables_clean_room(
     manifest: dict[str, Any],
     *,
     repo_res_overrides: dict[str, bytes] | None = None,
+    release_phase: str | None = None,
 ) -> None:
     """Pre-write / post-check dual clean-room scanner over ALL manifest deliverables across both targets."""
     ov = repo_res_overrides or {}
@@ -675,13 +1347,13 @@ def _scan_deliverables_clean_room(
             src_rel = str(entry["source_rel"])
             if src_rel in ov:
                 data = ov[src_rel]
-            elif not seen.__contains__(src_rel):
+            elif src_rel not in seen:
                 data = read_bytes_dirfd_from_root(repo_root, src_rel)
             else:
                 data = None
             if data is not None and src_rel not in seen:
                 seen.add(src_rel)
-                _scan_text_view(src_rel, data)
+                _scan_text_view(src_rel, data, release_phase=release_phase)
             # Also check destination route path itself for forbidden peer-brand/clean-room terms
             hits = find_forbidden_terms("", path_hint=str(dest_rel))
             if hits:
@@ -690,7 +1362,7 @@ def _scan_deliverables_clean_room(
     rep_rel = "reports/redcrag-series/batch-01-ratings/batch-01-audit-report.md"
     if (repo_root / rep_rel).exists():
         rep_bytes = ov[rep_rel] if rep_rel in ov else read_bytes_dirfd_from_root(repo_root, rep_rel)
-        _scan_text_view(rep_rel, rep_bytes)
+        _scan_text_view(rep_rel, rep_bytes, release_phase=release_phase)
 
 
 def _walk_managed_subtree_nofollow(
@@ -1138,12 +1810,39 @@ def _validate_archive_record_group(
     rendered_current_svgs: dict[str, bytes] = {}
     rendered_history_svgs: dict[str, bytes] = {}
 
-    def _verify_ev(rec: dict[str, Any], ev_rel: str) -> dict[str, Any]:
-        ev_bytes = read_bytes_dirfd_from_root(evidence_dir, ev_rel)
+    try:
+        default_ev_dir_rel = evidence_dir.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        default_ev_dir_rel = DEFAULT_EVIDENCE_DIR_REL
+
+    def _verify_ev(rec: dict[str, Any], *, is_history: bool) -> dict[str, Any]:
+        if rec.get("evidence_relpath") is not None:
+            ev_rel_root = resolve_evidence_relpath(
+                rec,
+                is_history=is_history,
+                default_evidence_dir_rel=default_ev_dir_rel,
+            )
+            ev_bytes = read_bytes_dirfd_from_root(repo_root, ev_rel_root)
+            ev_label = ev_rel_root
+        else:
+            ev_rel_root = resolve_evidence_relpath(
+                rec,
+                is_history=is_history,
+                default_evidence_dir_rel=default_ev_dir_rel,
+            )
+            if (repo_root.resolve() / ev_rel_root).exists():
+                ev_bytes = read_bytes_dirfd_from_root(repo_root, ev_rel_root)
+                ev_label = ev_rel_root
+            else:
+                slug_f = str(rec["slug"])
+                rid_f = str(rec["id"])
+                local_rel = f"history/{slug_f}/{rid_f}.json" if is_history else f"{slug_f}.json"
+                ev_bytes = read_bytes_dirfd_from_root(evidence_dir, local_rel)
+                ev_label = local_rel
         ev_sha = sha256_hex(ev_bytes)
         if rec.get("evidence_bundle_sha256") != ev_sha:
-            raise PolicyError(f"[{rec['id']}] evidence_bundle_sha256 mismatch vs {ev_rel}")
-        raw_ev = loads_strict_json(ev_bytes.decode("utf-8"), label=ev_rel)
+            raise PolicyError(f"[{rec['id']}] evidence_bundle_sha256 mismatch vs {ev_label}")
+        raw_ev = loads_strict_json(ev_bytes.decode("utf-8"), label=ev_label)
         if raw_ev.get("repo") != rec.get("repo"):
             raise PolicyError(f"[{rec['id']}] Evidence repo {raw_ev.get('repo')!r} != {rec.get('repo')!r}")
         rec_sha = rec.get("commit_sha") or rec.get("tested_commit_sha")
@@ -1173,16 +1872,12 @@ def _validate_archive_record_group(
                 raise PolicyError(f"[{rec['id']}] effective_dimensions.{dkey} mismatch")
         if rec.get("computed_candidate_stars") != recomputed["computed_candidate_stars"]:
             raise PolicyError(f"[{rec['id']}] computed_candidate_stars mismatch")
-        try:
-            ev_root_rel = (evidence_dir.resolve() / ev_rel).relative_to(repo_root.resolve()).as_posix()
-            evidence_hashes[ev_root_rel] = ev_sha
-        except ValueError:
-            pass
+        evidence_hashes[ev_rel_root] = ev_sha
         return raw_ev
 
     for rec in records:
         slug = rec["slug"]
-        raw_ev = _verify_ev(rec, f"{slug}.json")
+        raw_ev = _verify_ev(rec, is_history=False)
         evidence_by_slug[slug] = raw_ev
         if release_phase == "p0_archive" and rec.get("rating_mode") != evaluate_full_repo_evidence(raw_ev)["rating_mode"]:
             raise PolicyError(f"[{slug}] p0_archive rating_mode mismatch")
@@ -1222,7 +1917,7 @@ def _validate_archive_record_group(
         hmeta = item["archive_meta"]
         hslug = str(hrec["slug"])
         hid = str(hrec["id"])
-        raw_hev = _verify_ev(hrec, f"history/{hslug}/{hid}.json")
+        raw_hev = _verify_ev(hrec, is_history=True)
         historical_evidence_by_id[hid] = raw_hev
 
         orig_phase = str(hmeta["original_release_phase"])
@@ -1439,9 +2134,23 @@ def validate_and_sync(
     records = index_data["records"]
     hist_list = index_data["historical_records"]
 
-    # Prepare injected index.html in memory
+    # Derive layered files in memory and prepare lightweight bootstrap index.html
+    derived = build_layered_derived_files(
+        index_data=index_data,
+        evidence_by_slug=evidence_by_slug,
+        expected_site_files=expected_site_files,
+    )
+    attach_derived_files(expected_site_files, expected_interop_files, derived)
+
     html_orig_bytes = read_bytes_dirfd_from_root(site_dir, "index.html")
-    site_payload = build_site_payload(index_data, evidence_by_slug, hist_ev_by_id)
+    site_payload = build_site_payload(
+        index_data,
+        evidence_by_slug,
+        hist_ev_by_id,
+        catalog_lite_sha256=derived["catalog_lite_sha256"],
+        modified_csv_sha256=derived["modified_csv_sha256"],
+        all_jsonl_gz_sha256=derived["all_jsonl_gz_sha256"],
+    )
     candidate_html_bytes = inject_html_data(html_orig_bytes.decode("utf-8"), site_payload).encode("utf-8")
     expected_site_files["index.html"] = candidate_html_bytes
 
@@ -1468,7 +2177,7 @@ def validate_and_sync(
     repo_overrides[(site_res / "site-deploy-manifest.json").relative_to(repo_res).as_posix()] = cand_manifest_bytes
 
     # Step C gate 1 & 2 BEFORE writing ANY byte on disk:
-    _scan_deliverables_clean_room(repo_root, cand_manifest, repo_res_overrides=repo_overrides)
+    _scan_deliverables_clean_room(repo_root, cand_manifest, repo_res_overrides=repo_overrides, release_phase=release_phase)
 
     if do_sync:
         _preflight_target_tree(site_res, expected_site_files | {"site-deploy-manifest.json": cand_manifest_bytes}, ("projects", "ratings/badges"))
@@ -1495,7 +2204,7 @@ def validate_and_sync(
         on_disk_manifest = loads_strict_json(on_disk_manifest_bytes.decode("utf-8"), label="site-deploy-manifest.json")
         if on_disk_manifest != cand_manifest or on_disk_manifest_bytes != cand_manifest_bytes:
             raise PolicyError("site-deploy-manifest.json is stale or drifts from canonical serialization")
-        _scan_deliverables_clean_room(repo_root, on_disk_manifest)
+        _scan_deliverables_clean_room(repo_root, on_disk_manifest, release_phase=release_phase)
     else:
         on_disk_manifest = cand_manifest
 
@@ -1507,6 +2216,9 @@ def validate_and_sync(
         "historical_record_count": len(hist_list),
         "zero_forbidden_terms": True,
         "manifest_sha256": manifest_sha,
+        "catalog_lite_sha256": derived["catalog_lite_sha256"],
+        "modified_csv_sha256": derived["modified_csv_sha256"],
+        "all_jsonl_gz_sha256": derived["all_jsonl_gz_sha256"],
     }
 
     if stage == "post-review":
@@ -1533,11 +2245,24 @@ def validate_and_sync(
         )
         parse_and_verify_three_party_receipt(rcpt_txt, req_files)
 
-        att_path = attestation_out or (repo_root / "reports" / "redcrag-series" / "batch-01-ratings" / "release-attestation.json")
-        lock_path = lock_rule_out or (repo_root / ".agents" / "rules" / "redcrag-v2-release-locked.md")
+        att_path, lock_path, frozen_file_ids, frozen_dir_ids = _resolve_and_guard_stage2_outputs(
+            repo_root,
+            repo_res,
+            attestation_out,
+            lock_rule_out,
+        )
+        att_rel = att_path.relative_to(repo_res).as_posix()
+        lock_rel = lock_path.relative_to(repo_res).as_posix()
         if not isinstance(manifest_sha, str) or len(manifest_sha) != 64:
             raise PolicyError("Missing or invalid site-deploy-manifest.json SHA-256")
         l3_entry_sha = sha256_hex(read_bytes_dirfd_from_root(repo_root, "scripts/redcrag_l3_verify_and_stage.py"))
+
+        att_parts = Path(att_rel).parts
+        lock_parts = Path(lock_rel).parts
+        if not att_parts or not lock_parts:
+            raise PolicyError("Stage 2 output path must not be empty")
+        att_dir_parts, att_leaf = att_parts[:-1], att_parts[-1]
+        lock_dir_parts, lock_leaf = lock_parts[:-1], lock_parts[-1]
 
         att_obj: dict[str, Any] = {
             "schema_version": "redcrag-release-attestation/2.1",
@@ -1554,31 +2279,100 @@ def validate_and_sync(
             "targets": on_disk_manifest["targets"],
             "live_monitoring_attestation": live_att,
         }
-        att_path.parent.mkdir(parents=True, exist_ok=True)
-        att_path.write_bytes(canonical_json_bytes_pretty(att_obj))
-        att_sha = sha256_file_nofollow(att_path)
 
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_text = (
-            "# RedCrag v2.1 Batch-01 Release Lock Rule\n\n"
-            f"- **Protocol**: `redcrag-protocol/1.3`\n"
-            f"- **Release Phase**: `{release_phase}`\n"
-            f"- **Review Receipt**: `{rcpt_rel}`\n"
-            f"- **Review Receipt SHA-256**: `{rcpt_sha}`\n"
-            f"- **Release Attestation**: `{att_path.resolve().relative_to(repo_res).as_posix()}`\n"
-            f"- **Release Attestation SHA-256**: `{att_sha}`\n"
-            f"- **Manifest SHA-256**: `{manifest_sha}`\n"
-            f"- **Locked L3 Entry SHA-256 (`scripts/redcrag_l3_verify_and_stage.py`)**: `{l3_entry_sha}`\n"
-            f"- **Expected Notary Pubkey SHA-256**: `{expected_pubkey_sha256}`\n"
-            f"- **v1 Baseline Lock (`redcrag-v1-release-locked.md`)**: `UNCHANGED`\n"
+        att_parent_fd = _open_dirfd_nofollow_ensure(
+            repo_res,
+            att_dir_parts,
+            frozen_dir_ids=frozen_dir_ids,
+            label="--attestation-out",
         )
-        lock_path.write_text(lock_text, encoding="utf-8")
-        lock_sha = sha256_file_nofollow(lock_path)
+        lock_parent_fd = -1
+        locked_fds: list[int] = []
+        try:
+            lock_parent_fd = _open_dirfd_nofollow_ensure(
+                repo_res,
+                lock_dir_parts,
+                frozen_dir_ids=frozen_dir_ids,
+                label="--lock-rule-out",
+            )
+            st_att_dir = os.fstat(att_parent_fd)
+            st_lock_dir = os.fstat(lock_parent_fd)
+            dir_lock_candidates: dict[tuple[int, int], int] = {
+                (st_att_dir.st_dev, st_att_dir.st_ino): att_parent_fd,
+            }
+            lock_dir_id = (st_lock_dir.st_dev, st_lock_dir.st_ino)
+            if lock_dir_id not in dir_lock_candidates:
+                dir_lock_candidates[lock_dir_id] = lock_parent_fd
+            for _dir_id in sorted(dir_lock_candidates):
+                dfd = dir_lock_candidates[_dir_id]
+                fcntl.flock(dfd, fcntl.LOCK_EX)
+                locked_fds.append(dfd)
 
-        re_att = loads_strict_json(read_bytes_nofollow(att_path).decode("utf-8"), label="release-attestation.json")
-        re_lock = read_bytes_nofollow(lock_path).decode("utf-8")
-        if re_att.get("review_receipt_sha256") != rcpt_sha or att_sha not in re_lock or rcpt_sha not in re_lock or l3_entry_sha not in re_lock:
-            raise PolicyError("Stage 2 mutual digest self-check failed")
+            created_leaves: list[tuple[int, str, tuple[int, int]]] = []
+            try:
+                att_sha, att_inode_id, re_att_bytes = _write_stage2_file_create_only_in_dirfd(
+                    att_parent_fd,
+                    att_leaf,
+                    att_rel,
+                    canonical_json_bytes_pretty(att_obj),
+                    frozen_file_ids=frozen_file_ids,
+                    created_leaves=created_leaves,
+                    label="--attestation-out",
+                )
+
+                lock_text = (
+                    "# RedCrag v2.1 Batch-01 Release Lock Rule\n\n"
+                    f"- **Protocol**: `redcrag-protocol/1.3`\n"
+                    f"- **Release Phase**: `{release_phase}`\n"
+                    f"- **Review Receipt**: `{rcpt_rel}`\n"
+                    f"- **Review Receipt SHA-256**: `{rcpt_sha}`\n"
+                    f"- **Release Attestation**: `{att_rel}`\n"
+                    f"- **Release Attestation SHA-256**: `{att_sha}`\n"
+                    f"- **Manifest SHA-256**: `{manifest_sha}`\n"
+                    f"- **Locked L3 Entry SHA-256 (`scripts/redcrag_l3_verify_and_stage.py`)**: `{l3_entry_sha}`\n"
+                    f"- **Expected Notary Pubkey SHA-256**: `{expected_pubkey_sha256}`\n"
+                    f"- **v1 Baseline Lock (`redcrag-v1-release-locked.md`)**: `UNCHANGED`\n"
+                )
+                lock_sha, _lock_inode_id, re_lock_bytes = _write_stage2_file_create_only_in_dirfd(
+                    lock_parent_fd,
+                    lock_leaf,
+                    lock_rel,
+                    lock_text.encode("utf-8"),
+                    frozen_file_ids=frozen_file_ids,
+                    forbid_inodes={att_inode_id},
+                    created_leaves=created_leaves,
+                    label="--lock-rule-out",
+                )
+
+                re_att = loads_strict_json(re_att_bytes.decode("utf-8"), label="release-attestation.json")
+                re_lock = re_lock_bytes.decode("utf-8")
+                if re_att.get("review_receipt_sha256") != rcpt_sha or att_sha not in re_lock or rcpt_sha not in re_lock or l3_entry_sha not in re_lock:
+                    raise PolicyError("Stage 2 mutual digest self-check failed")
+            except Exception as exc:
+                rb_errors: list[str] = []
+                for rb_fd, rb_leaf, rb_inode in reversed(created_leaves):
+                    try:
+                        _rollback_owned_leaf_in_dirfd(rb_fd, rb_leaf, rb_inode)
+                    except OSError as rb_exc:
+                        rb_errors.append(f"{rb_leaf}: {rb_exc}")
+                if rb_errors:
+                    raise PolicyError(f"Stage 2 rollback failed ({'; '.join(rb_errors)}) after {exc}") from exc
+                raise
+        finally:
+            for dfd in reversed(locked_fds):
+                try:
+                    fcntl.flock(dfd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            if lock_parent_fd >= 0:
+                try:
+                    os.close(lock_parent_fd)
+                except OSError:
+                    pass
+            try:
+                os.close(att_parent_fd)
+            except OSError:
+                pass
 
         result.update({
             "release_attestation_sha256": att_sha,
@@ -1601,6 +2395,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--drill", action="store_true")
     parser.add_argument("--sync", action="store_true")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--attestation-out", type=Path, default=None)
+    parser.add_argument("--lock-rule-out", type=Path, default=None)
     args = parser.parse_args(argv)
 
     res = validate_and_sync(
@@ -1614,6 +2410,8 @@ def main(argv: list[str] | None = None) -> int:
         drill=args.drill,
         do_sync=args.sync,
         do_check=args.check,
+        attestation_out=args.attestation_out,
+        lock_rule_out=args.lock_rule_out,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0
