@@ -1,0 +1,47 @@
+name: RedCrag CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redcrag-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-self-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Go test suite with race detector
+        run: go test -race -v ./...
+
+      - name: Run offline RedCrag Skill Guard self-audit
+        run: python3 guard/redcrag_skill_guard.py self-audit --path . --fail-on-findings
+
+      - name: Verify 4-case demo simulator
+        run: python3 repro_lab/run_4_sabotage_cases.py
+
+      # Monorepo-coupled integration suites (test_validate_and_sync_ratings.py,
+      # test_check_freshness.py, test_isolated_container_audit.py) depend on parent
+      # monorepo fixtures and run in the monorepo harness; standalone CI runs the
+      # self-contained unit suites below with zero skips.
+      - name: Run standalone Python unit suites
+        run: python3 -m unittest -v scripts/test_batch_static_scanner.py scripts/test_render_badge.py scripts/test_render_project_page.py scripts/test_apply_stale_downgrade.py

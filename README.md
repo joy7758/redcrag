@@ -21,11 +21,14 @@ RedCrag (`红岩实验室`) applies one transparent engineering rubric across bo
 `rc preflight` is **strictly read-only**: it never executes target repo code or install hooks, and **never issues official stars or notary signatures locally** (`official_rating_issued: false`). Official ratings are issued only under [`PROTOCOL.md`](./PROTOCOL.md) Option A rules (4/4 mandatory checks complete -> 1–5 stars; any unverified gray dimension -> honest `Scoped Check`, never provisional half-stars).
 
 ```bash
-# Install rc / redcrag v1.1.0 (macOS / Linux; compiles from source tag, requires Go 1.25+)
-curl -fsSL https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.sh | sh
-
-# Or directly via Go:
+# Primary recommended install (compiles directly from source tag via Go 1.25+, no shell script needed):
 go install github.com/joy7758/redcrag@v1.1.0
+
+# Optional helper script: pinned to immutable commit SHA 3be220040e7b2852fb32bd7b58656984bb293b37.
+# Download, verify exact SHA-256, inspect, and execute locally (never pipe remote downloads directly into a shell):
+curl -fsSLO https://raw.githubusercontent.com/joy7758/redcrag/3be220040e7b2852fb32bd7b58656984bb293b37/install.sh && \
+echo "59494ceb77b9c85186daa7edf53ff6f7aba0ab91ea8976750e35da35b03d7195  install.sh" | shasum -a 256 -c - && \
+less install.sh && REDCRAG_VERSION=v1.1.0 sh ./install.sh
 
 # Run read-only self-check on any local CLI or AI tool repo:
 rc preflight --repo .
@@ -41,10 +44,16 @@ Submit a committed SHA for free independent review:
 
 ## Quick Start 2: `rc` Commit Supervisor & Offline Delivery Receipt (`v1.1.0`)
 
-Install on Windows PowerShell (compiles locally from `v1.1.0` source to avoid unsigned-binary SmartScreen Mark-of-the-Web false positives):
+Install on Windows PowerShell (prefer `go install`; or download pinned `install.ps1` from `3be220040e7b2852fb32bd7b58656984bb293b37`, verify SHA-256, inspect, and run locally):
 
 ```powershell
-irm https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.ps1 | iex
+# Recommended (requires Go 1.25+):
+go install github.com/joy7758/redcrag@v1.1.0
+
+# Optional pinned helper script (compiles v1.1.0 locally without Mark-of-the-Web):
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/joy7758/redcrag/3be220040e7b2852fb32bd7b58656984bb293b37/install.ps1 -OutFile install.ps1
+if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6a40b32fcd72d21addd8ed625e826bc3480778d4514468e8a3a31ba09277986e') { throw 'SHA256 mismatch' }
+Get-Content .\install.ps1; .\install.ps1
 ```
 
 Initialize and verify a private or team delivery repository in 30 seconds:
@@ -95,9 +104,11 @@ python3 repro_lab/run_4_sabotage_cases.py
 ## Honest Boundaries & Independence Notice
 
 - **Independent Lab**: RedCrag Rated is an independent open-source & AI project safety lab with zero paid endorsements or vendor sponsorships.
+- **Conflict of Interest & Self-Audit Rule (`can_self_approve = false`)**: Author-affiliated repositories (`joy7758/redcrag` and any repo controlled by `joy7758`) are permanently barred from receiving self-issued `RedCrag Rated` official stars (`0 Official Stars` / `official_stars: null`); internal reviews are strictly labeled `Self-Audit / Dogfooding`. See [SECURITY.md](./SECURITY.md).
+- **Known `v1.1.0` `rc preflight` Static-Regex Limitation**: On security-scanner repositories such as `joy7758/redcrag` itself, `v1.1.0` `rc preflight` (`FAIL_LOCAL`) flags literal test-skip regex/comments, telemetry endpoint match strings used to audit external tools, temp-dir `atexit` cleanup, and synthetic canary path lists (9 false-positive hits; not suppressed by altering frozen tests, tracked for `v1.2.0` AST-aware filtering).
 - **No Paid Stars, No Fast-Track Queue Jumping, Zero Grace Period**: Public open-source ratings bind strictly to exact commit SHAs under [`PROTOCOL.md`](./PROTOCOL.md) and turn `Stale` as soon as `HEAD` moves or key files change.
 - **Local vs. Isolated**: Local `rc preflight` never issues official stars; local `rc init` git hooks cannot stop the same OS user from running `git commit --no-verify` without an isolated CI notary.
 
 ## License
 
-Apache-2.0. See [LICENSE](./LICENSE). Chinese documentation: [README.zh-CN.md](./README.zh-CN.md).
+Apache-2.0. See [LICENSE](./LICENSE). Security policy & dispute channel: [SECURITY.md](./SECURITY.md). Chinese documentation: [README.zh-CN.md](./README.zh-CN.md).
