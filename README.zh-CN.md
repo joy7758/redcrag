@@ -21,11 +21,14 @@
 `rc preflight` **严格只读**，绝不执行被测仓库的任何代码或安装脚本，且**绝不在本机签发官方星级或官方签名**（`official_rating_issued: false`）：
 
 ```bash
-# macOS / Linux（需 Go 1.25+，从 v1.1.0 固定源码标签本机编译安装 redcrag 与 rc）
-curl -fsSL https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.sh | sh
-
-# 或直接使用 Go 安装：
+# 首选方式（需 Go 1.25+，直接由源码标签编译安装，无需下载安装脚本）：
 go install github.com/joy7758/redcrag@v1.1.0
+
+# 可选辅助脚本方式（锁定 v1.1.0 不可变 commit SHA 3be220040e7b2852fb32bd7b58656984bb293b37）：
+# 务必先下载、校验精确 SHA-256 并人工查看后再执行，严禁下载后未校验即通过管道直接送入解释器：
+curl -fsSLO https://raw.githubusercontent.com/joy7758/redcrag/3be220040e7b2852fb32bd7b58656984bb293b37/install.sh && \
+echo "59494ceb77b9c85186daa7edf53ff6f7aba0ab91ea8976750e35da35b03d7195  install.sh" | shasum -a 256 -c - && \
+less install.sh && REDCRAG_VERSION=v1.1.0 sh ./install.sh
 
 # 对本地 CLI / AI 工具仓库运行 4 维静态只读预检：
 rc preflight --repo .
@@ -41,10 +44,16 @@ rc preflight --repo . --profile cli --format json --out /tmp/redcrag-preflight.j
 
 ## 二、交活隐形监理与防伪验货单（`rc init / check / verify`）
 
-Windows PowerShell（本机从 `v1.1.0` 源码编译，绕开未签名 exe SmartScreen 误拦）：
+Windows PowerShell（优先使用 `go install`；如需脚本，从固定 commit `3be220040e7b2852fb32bd7b58656984bb293b37` 下载 `install.ps1` 并校验 SHA-256 与查看内容后再执行，严禁下载后未校验即通过管道直接执行）：
 
 ```powershell
-irm https://raw.githubusercontent.com/joy7758/redcrag/v1.1.0/install.ps1 | iex
+# 首选（需 Go 1.25+）：
+go install github.com/joy7758/redcrag@v1.1.0
+
+# 可选辅助脚本（本机从 v1.1.0 源码编译，无未签名 exe Mark-of-the-Web 拦截）：
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/joy7758/redcrag/3be220040e7b2852fb32bd7b58656984bb293b37/install.ps1 -OutFile install.ps1
+if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6a40b32fcd72d21addd8ed625e826bc3480778d4514468e8a3a31ba09277986e') { throw 'SHA256 mismatch' }
+Get-Content .\install.ps1; .\install.ps1
 ```
 
 30 秒接入代码提交门禁与离线验真：
@@ -81,7 +90,9 @@ rc verify .redcrag-out/receipt.json --pub .git/redcrag-keys/ed25519.pub
 ## 诚实边界与独立声明
 
 - **独立实验室**：红岩实验室（RedCrag）是独立的开源与 AI 项目安全实测实验室，不接受任何商业赞助或付费背书。
+- **同作者利益冲突回避（`can_self_approve = false`）**：`joy7758/redcrag` 及所有同作者关联仓库永久禁止自签任何 `RedCrag Rated` 官方星级（`0 正式星级` / `official_stars: null`）；本仓自查一律明牌标注 `Self-Audit / Dogfooding`，详见 [SECURITY.md](./SECURITY.md)。
+- **诚实公开 `v1.1.0` `rc preflight` 已知误报局限**：在安全扫描类仓库（含本仓自身）上运行 `v1.1.0` `rc preflight` 时，静态正则会将测试注释放过字面量、外部项目审计特征串、临时目录 `atexit` 清理及蜜罐金丝雀名单误报为 `FAIL_LOCAL`（本仓自扫命中 9 条；绝不靠篡改冻结测试绕过，已列为 `v1.2.0` AST 级上下文过滤待办）。
 - **绝不卖星、绝无付费加急、零宽限期保鲜**：徽章强制绑定提交号与年月；目标仓库主分支推进、发新版或关键脚本改动后，徽章立即变灰 `Stale`；易主或投毒 24 小时内吊销。
 - **本地与隔离边界**：`rc preflight` 不签发官星；本地 `git hook` 不能阻止同一系统账号用 `--no-verify` 强跳提交，正式团队交活须靠独立隔离 CI 与 `--pub` + `--require-ci` 验签。
 
-协议：`Apache-2.0`（[LICENSE](./LICENSE)）。英文主页：[README.md](./README.md)。
+协议：`Apache-2.0`（[LICENSE](./LICENSE)）。安全响应与利益冲突政策：[SECURITY.md](./SECURITY.md)。英文主页：[README.md](./README.md)。
