@@ -279,11 +279,13 @@ class TestRenderBadgeV12(unittest.TestCase):
                 self.assertIn("REVOKED @ ed173e7 · 2026-11 · cve-leak", svg_rev)
                 self.assertNotIn("★", svg_rev)
 
-                # Same test on stale branch
+                # Same test on stale branch (Branch B probe_drift_report + Branch C missing_or_corrupt_probe_fallback)
                 rec_stale = copy.deepcopy(rec_rev)
                 rec_stale["freshness_state"] = "stale"
+                rec_stale["sla_clock_start_utc"] = "2026-11-29T10:00:00Z"
                 rec_stale["lifecycle_overlay"]["operational_state"] = "stale"
-                stale_bytes = b'{"repo":"junegunn/fzf","pinned_commit_sha":"ed173e71e44b2a5fa6264ecf232a153dee6994d0","detected_event":"stale","detected_at_utc":"2026-11-29T11:00:00Z","earliest_known_detected_at_utc":"2026-11-29T11:00:00Z","raw_source_payload":{"monitor_run":{"path":".github/workflows/freshness-monitor.yml","status":"completed","created_at":"2026-11-29T11:00:00Z"},"upstream_event_at_utc":"2026-11-29T10:00:00Z"}}'
+                rec_stale["lifecycle_overlay"]["drift_detected_at_utc"] = "2026-11-29T10:00:00Z"
+                stale_bytes = b'{"repo":"junegunn/fzf","pinned_commit_sha":"ed173e71e44b2a5fa6264ecf232a153dee6994d0","detected_event":"stale","snapshot_source_kind":"probe_drift_report","detected_at_utc":"2026-11-29T11:00:00Z","earliest_known_detected_at_utc":"2026-11-29T10:00:00Z","raw_source_payload":{"monitor_run":{"id":101,"run_attempt":1,"path":".github/workflows/freshness-monitor.yml","status":"completed","created_at":"2026-11-29T10:55:00Z","updated_at":"2026-11-29T11:01:00Z"},"probe_completed_at_utc":"2026-11-29T11:00:00Z","probe_artifact_name":"drift-report-run-101-attempt-1","upstream_event_at_utc":"2026-11-29T10:00:00Z"}}'
                 rec_stale["lifecycle_overlay"]["drift_evidence_snapshot_sha256"] = hashlib.sha256(stale_bytes).hexdigest()
                 with patch("rating_policy_v12.read_bytes_dirfd_from_root", return_value=stale_bytes):
                     svg_stale = render_badge_svg(
@@ -295,8 +297,49 @@ class TestRenderBadgeV12(unittest.TestCase):
                         live_attestation={"mock": True},
                         inventory=inv,
                     )
-                self.assertIn("STALE @ ed173e7 · 2026-11", svg_stale)
+                self.assertIn("STALE @ ed173e7 · 2026-11 · 6h Monitor", svg_stale)
                 self.assertNotIn("★", svg_stale)
+                self.assertIn("6h Monitor", svg_live)
+                self.assertIn("6h Monitor", svg_rev)
+
+                # Negative P0-2: Branch B earliest_known_detected_at_utc > upstream_event_at_utc (SLA under-count) MUST fail closed!
+                bad_undercount_bytes = b'{"repo":"junegunn/fzf","pinned_commit_sha":"ed173e71e44b2a5fa6264ecf232a153dee6994d0","detected_event":"stale","snapshot_source_kind":"probe_drift_report","detected_at_utc":"2026-11-29T11:00:00Z","earliest_known_detected_at_utc":"2026-11-29T11:00:00Z","raw_source_payload":{"monitor_run":{"id":101,"run_attempt":1,"path":".github/workflows/freshness-monitor.yml","status":"completed","created_at":"2026-11-29T10:55:00Z","updated_at":"2026-11-29T11:01:00Z"},"probe_completed_at_utc":"2026-11-29T11:00:00Z","probe_artifact_name":"drift-report-run-101-attempt-1","upstream_event_at_utc":"2026-11-29T10:00:00Z"}}'
+                rec_bad_uc = copy.deepcopy(rec_rev)
+                rec_bad_uc["freshness_state"] = "stale"
+                rec_bad_uc["lifecycle_overlay"]["operational_state"] = "stale"
+                rec_bad_uc["lifecycle_overlay"]["drift_evidence_snapshot_sha256"] = hashlib.sha256(bad_undercount_bytes).hexdigest()
+                with (
+                    patch("rating_policy_v12.read_bytes_dirfd_from_root", return_value=bad_undercount_bytes),
+                    self.assertRaises(PolicyError),
+                ):
+                    render_badge_svg(
+                        rec_bad_uc,
+                        release_phase="p1_live_monitored",
+                        expected_pubkey_sha256=pub_sha,
+                        monitoring_git_dir="mock-git",
+                        pub_der=fake_pub,
+                        live_attestation={"mock": True},
+                        inventory=inv,
+                    )
+
+                # Branch C missing_or_corrupt_probe_fallback with missing_or_unreadable null heartbeat
+                stale_c_bytes = b'{"repo":"junegunn/fzf","pinned_commit_sha":"ed173e71e44b2a5fa6264ecf232a153dee6994d0","detected_event":"stale","snapshot_source_kind":"missing_or_corrupt_probe_fallback","detected_at_utc":"2026-11-29T11:00:00Z","earliest_known_detected_at_utc":"2026-11-29T11:00:00Z","raw_source_payload":{"monitor_run":{"id":102,"run_attempt":2,"path":".github/workflows/freshness-monitor.yml","status":"completed","created_at":"2026-11-29T10:55:00Z","updated_at":"2026-11-29T11:00:00Z"},"fallback_reason":"missing_or_corrupt_probe_report","last_known_heartbeat_status":"missing_or_unreadable","last_known_heartbeat_utc":null}}'
+                rec_stale_c = copy.deepcopy(rec_rev)
+                rec_stale_c["freshness_state"] = "stale"
+                rec_stale_c["lifecycle_overlay"]["operational_state"] = "stale"
+                rec_stale_c["lifecycle_overlay"]["drift_evidence_snapshot_sha256"] = hashlib.sha256(stale_c_bytes).hexdigest()
+                with patch("rating_policy_v12.read_bytes_dirfd_from_root", return_value=stale_c_bytes):
+                    svg_stale_c = render_badge_svg(
+                        rec_stale_c,
+                        release_phase="p1_live_monitored",
+                        expected_pubkey_sha256=pub_sha,
+                        monitoring_git_dir="mock-git",
+                        pub_der=fake_pub,
+                        live_attestation={"mock": True},
+                        inventory=inv,
+                    )
+                self.assertIn("STALE @ ed173e7 · 2026-11 · 6h Monitor", svg_stale_c)
+                self.assertNotIn("★", svg_stale_c)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,69 @@
+{
+  "schema_version": "redcrag-p1-probe-targets/1.0",
+  "purpose": "Read-only M1 bootstrap probe target list covering all 6 Phase 3.3 promotion candidates before P1 activation.",
+  "site_origin": "https://joy7758.github.io/redcrag",
+  "camo_probe_doc_status": "BOUND_GITHUB_CAMO_PROBE",
+  "camo_probe_source_url": "https://github.com/joy7758/redcrag/issues/1",
+  "targets": [
+    {
+      "slug": "fzf",
+      "current_p0_id": "fzf-ed173e7",
+      "repo": "junegunn/fzf",
+      "pinned_commit_sha": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/fzf.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/d874e34e84a1fd8b8620f2b7bdba121919031456ac1436f5538c51665f16a5de/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f667a662e737667"
+      ]
+    },
+    {
+      "slug": "llm",
+      "current_p0_id": "llm-46f0461",
+      "repo": "simonw/llm",
+      "pinned_commit_sha": "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/llm.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/35610b1b18f5d94f71e2b6d1d78d2cec290f7377cb29a6a8639ef0082d640214/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f6c6c6d2e737667"
+      ]
+    },
+    {
+      "slug": "ripgrep",
+      "current_p0_id": "ripgrep-3e85c6c",
+      "repo": "BurntSushi/ripgrep",
+      "pinned_commit_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/ripgrep.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/1040baec3848b50e60f4dfc914a6beb7da012177ca1d156a654ea0b0abb20feb/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f726970677265702e737667"
+      ]
+    },
+    {
+      "slug": "jq",
+      "current_p0_id": "jq-5c001b1",
+      "repo": "jqlang/jq",
+      "pinned_commit_sha": "5c001b18d7237cce1fdba63608732163f978dd23",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/jq.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/5c4dda36beaed553fb57e3d838c11fd37ee6703fc675141b2389604395bb13e5/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f6a712e737667"
+      ]
+    },
+    {
+      "slug": "fd",
+      "current_p0_id": "fd-c74413f",
+      "repo": "sharkdp/fd",
+      "pinned_commit_sha": "c74413f5015d0f99006592321321e96521e5168b",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/fd.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/320d41bc9472300aa6e3986c9c2a931973e48a085841ef29ea8b5ec268c586e4/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f66642e737667"
+      ]
+    },
+    {
+      "slug": "uv",
+      "current_p0_id": "uv-aa10096",
+      "repo": "astral-sh/uv",
+      "pinned_commit_sha": "aa1009661d93ac6ef143afe8c05897cb8335426f",
+      "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/uv.svg",
+      "active_camo_urls": [
+        "https://camo.githubusercontent.com/0eeaa7751233af2dbb16b0733316629f7cc8302a92c777f819970e173b7871c6/68747470733a2f2f6a6f79373735382e6769746875622e696f2f726564637261672f726174696e67732f6261646765732f75762e737667"
+      ]
+    }
+  ]
+}

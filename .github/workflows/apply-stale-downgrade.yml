@@ -1,0 +1,190 @@
+name: RedCrag Apply Stale Downgrade
+
+on:
+  workflow_run:
+    workflows: ["RedCrag Freshness Monitor"]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: "redcrag-pages-deploy"
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  actions: read
+
+jobs:
+  apply-stale-downgrade:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Inspect release phase
+        id: phase
+        run: |
+          PHASE="$(python3 -c 'import json; print(json.load(open("ratings/index.json", encoding="utf-8")).get("release_phase", ""))')"
+          echo "release_phase=$PHASE" >> "$GITHUB_OUTPUT"
+
+      - name: Download P1 audited release baseline metadata (P1 only)
+        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
+        run: |
+          if [ -z "$REDCRAG_EXPECTED_ATTESTATION_SHA256" ] || [ -z "$REDCRAG_P1_RELEASE_TAG" ]; then
+            echo "Missing REDCRAG_EXPECTED_ATTESTATION_SHA256 or REDCRAG_P1_RELEASE_TAG" >&2
+            exit 2
+          fi
+          mkdir -p .audit-meta
+          gh release download "$REDCRAG_P1_RELEASE_TAG" \
+            -p release-attestation.json \
+            -p site-deploy-manifest.json \
+            -p baseline-index.json \
+            -p baseline-index.html \
+            -p baseline-all.jsonl.gz \
+            -D .audit-meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}
+          REDCRAG_P1_RELEASE_TAG: ${{ vars.REDCRAG_P1_RELEASE_TAG }}
+
+      - name: Step 1 — Prepare pending downgrade or cursor_state checkpoint (P1 only)
+        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
+        id: prep
+        run: |
+          OUT_JSON="$(python3 scripts/apply_stale_downgrade.py \
+            --phase prepare-pending \
+            --repo-root . \
+            --interop-root . \
+            --index ratings/index.json \
+            --inventory ratings/published-camo-inventory.json \
+            --overlay ratings/downgrade-state-overlay.json \
+            --drift-events ratings/drift-events.jsonl \
+            --attestation .audit-meta/release-attestation.json \
+            --baseline-attestation-sha256 "$REDCRAG_EXPECTED_ATTESTATION_SHA256" \
+            --monitoring-git-dir .git \
+            --deferred-attempts-json /tmp/deferred-attempts.json)"
+          echo "$OUT_JSON"
+          ACTION="$(printf '%s' "$OUT_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin)["action"])')"
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}
+
+      - name: Commit pure cursor_state checkpoint (zero Pages deploy)
+        if: steps.prep.outputs.action == 'CURSOR_CHECKPOINT_ONLY'
+        run: |
+          git config user.name "redcrag-monitor-bot"
+          git config user.email "monitor@redcrag.cn"
+          git add ratings/downgrade-state-overlay.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(monitor): advance cursor_state checkpoint [skip ci]"
+            git push origin main
+          fi
+
+      - name: Step 1b — Persist pending_public_confirmation & immutable snapshots to main BEFORE deploy
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        run: |
+          git config user.name "redcrag-monitor-bot"
+          git config user.email "monitor@redcrag.cn"
+          git add ratings/downgrade-state-overlay.json ratings/index.json ratings/drift-events.jsonl ratings/drift-snapshots
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(stale): persist pending_public_confirmation downgrade snapshots [skip ci]"
+            git push origin main
+          fi
+
+      - name: Step 2a — Checkout gh-pages tree & rebuild full public projection
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/gh-pages
+          path: .pages-site
+          fetch-depth: 1
+
+      - name: Step 2b — Rebuild complete STALE site projection (homepage, derived indexes, badges, detail pages, manifest) & push gh-pages
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        run: |
+          python3 scripts/apply_stale_downgrade.py \
+            --phase rebuild-stale-site \
+            --repo-root . \
+            --interop-root . \
+            --index ratings/index.json \
+            --baseline-index .audit-meta/baseline-index.json \
+            --baseline-manifest .audit-meta/site-deploy-manifest.json \
+            --baseline-homepage .audit-meta/baseline-index.html \
+            --baseline-all-jsonl-gz .audit-meta/baseline-all.jsonl.gz \
+            --attestation .audit-meta/release-attestation.json \
+            --inventory ratings/published-camo-inventory.json \
+            --overlay ratings/downgrade-state-overlay.json \
+            --site-root-dir .pages-site
+          git config user.name "redcrag-monitor-bot"
+          git config user.email "monitor@redcrag.cn"
+          git add ratings/badges ratings/projects ratings/catalog-lite.json ratings/modified.csv ratings/all.jsonl.gz
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(stale): sync rebuilt STALE projection on main [skip ci]"
+            git push origin main
+          fi
+          git -C .pages-site config user.name "redcrag-monitor-bot"
+          git -C .pages-site config user.email "monitor@redcrag.cn"
+          git -C .pages-site add -A
+          if ! git -C .pages-site diff --cached --quiet; then
+            git -C .pages-site commit -m "chore(stale): publish zero-star STALE downgrade site"
+            git -C .pages-site push origin gh-pages
+          fi
+          rm -rf .pages-site/.git
+
+      - name: Step 2c — Upload GitHub Pages artifact
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .pages-site
+
+      - name: Step 2d — Deploy to GitHub Pages (OIDC native)
+        id: deployment
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        uses: actions/deploy-pages@v4
+
+      - name: Step 3 — Full Public URL & Camo zero-star readback (homepage, derived exports, badges, detail pages, record.json, Camo)
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        run: |
+          python3 scripts/apply_stale_downgrade.py \
+            --phase verify-readback \
+            --repo-root . \
+            --index ratings/index.json \
+            --inventory ratings/published-camo-inventory.json \
+            --overlay ratings/downgrade-state-overlay.json \
+            --site-root-dir .pages-site \
+            --readback-receipt-json /tmp/readback-receipt.json \
+            --retry-attempts 3 \
+            --retry-sleep-seconds 60
+
+      - name: Step 4 — Confirm settled downgrades, settle 6h SLA audit, & advance cursor_state watermark on main
+        if: steps.prep.outputs.action == 'DEPLOY_AND_CONFIRM'
+        run: |
+          python3 scripts/apply_stale_downgrade.py \
+            --phase confirm-settled \
+            --overlay ratings/downgrade-state-overlay.json \
+            --attestation .audit-meta/release-attestation.json \
+            --deferred-attempts-json /tmp/deferred-attempts.json \
+            --readback-receipt-json /tmp/readback-receipt.json
+          git config user.name "redcrag-monitor-bot"
+          git config user.email "monitor@redcrag.cn"
+          git add ratings/downgrade-state-overlay.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(stale): confirm zero-star public/camo readback & advance watermark [skip ci]"
+            git push origin main
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

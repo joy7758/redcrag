@@ -2,15 +2,56 @@
 """Unit & regression suite for RedCrag Protocol v1.2 isolated container verifier & fixtures."""
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolated_container_audit as ica
+
+
+def _pack_probe_tar(
+    raw_json_bytes: bytes,
+    *,
+    member_name: str = "claim_probes.json",
+    extra_member: tuple[str, bytes] | None = None,
+    symlink_member: bool = False,
+) -> tuple[str, str]:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:") as tf:
+        if symlink_member:
+            ti = tarfile.TarInfo(name=member_name)
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = "/etc/passwd"
+            tf.addfile(ti)
+        else:
+            ti = tarfile.TarInfo(name=member_name)
+            ti.size = len(raw_json_bytes)
+            ti.mode = 0o644
+            tf.addfile(ti, io.BytesIO(raw_json_bytes))
+        if extra_member is not None:
+            ename, ebytes = extra_member
+            eti = tarfile.TarInfo(name=ename)
+            eti.size = len(ebytes)
+            eti.mode = 0o644
+            tf.addfile(eti, io.BytesIO(ebytes))
+    raw_tar = buf.getvalue()
+    return base64.b64encode(raw_tar).decode("ascii"), hashlib.sha256(raw_tar).hexdigest()
+
+
+def _rebind_probe_readback(claim_vs_code: dict) -> None:
+    opr = claim_vs_code["observer_probe_readback"]
+    raw_bytes = ica.canonical_probe_json_bytes(opr["raw_probe_records"])
+    tar_b64, tar_sha = _pack_probe_tar(raw_bytes)
+    opr["raw_probe_json_sha256"] = hashlib.sha256(raw_bytes).hexdigest()
+    opr["observer_readback_tar_b64"] = tar_b64
+    opr["observer_readback_tar_sha256"] = tar_sha
 
 
 def _iso_ok() -> dict:
@@ -20,6 +61,130 @@ def _iso_ok() -> dict:
         "target_uid10001_probe_errno": "ENOENT",
         "observer_stat_mode": "0700",
         "observer_stat_uid": 10002,
+    }
+
+
+def _sample_verified_claims(prefix: str = "demo") -> dict:
+    claims = [
+        {
+            "claim_id": f"{prefix}-claim-01",
+            "claim_text": "CLI reports version",
+            "doc_ref": {"file": "README.md", "line": 10, "excerpt": "CLI tool"},
+            "source_ref": {"file": "src/main.rs", "line": 20, "excerpt": "fn main()"},
+            "runtime_probe": {
+                "command": "/artifacts/tool --version",
+                "exit_code": 0,
+                "stdout_excerpt": "tool 1.0.0",
+                "expected_match": "tool 1.0.0",
+                "passed": True,
+            },
+            "verdict": "VERIFIED",
+        },
+        {
+            "claim_id": f"{prefix}-claim-02",
+            "claim_text": "Matches regex patterns",
+            "doc_ref": {"file": "README.md", "line": 15, "excerpt": "regex matching"},
+            "source_ref": {"file": "src/cli.rs", "line": 30, "excerpt": "regex"},
+            "runtime_probe": {
+                "command": "/artifacts/tool 'a[0-9]+' /tmp/p",
+                "exit_code": 0,
+                "stdout_excerpt": "a42",
+                "expected_match": "a42",
+                "passed": True,
+            },
+            "verdict": "VERIFIED",
+        },
+        {
+            "claim_id": f"{prefix}-claim-03",
+            "claim_text": "Skips hidden files by default",
+            "doc_ref": {"file": "README.md", "line": 20, "excerpt": "skips hidden"},
+            "source_ref": {"file": "src/walk.rs", "line": 40, "excerpt": "hidden"},
+            "runtime_probe": {
+                "command": "/artifacts/tool token /tmp/p",
+                "exit_code": 0,
+                "stdout_excerpt": "visible.txt",
+                "expected_match": "visible.txt",
+                "passed": True,
+            },
+            "verdict": "VERIFIED",
+        },
+    ]
+    raw_probe_records = [
+        {
+            "claim_id": c["claim_id"],
+            "command": c["runtime_probe"]["command"],
+            "exit_code": c["runtime_probe"]["exit_code"],
+            "stdout": c["runtime_probe"]["stdout_excerpt"] + "\n",
+            "stderr": "",
+        }
+        for c in claims
+    ]
+    raw_bytes = ica.canonical_probe_json_bytes(raw_probe_records)
+    raw_json_sha = hashlib.sha256(raw_bytes).hexdigest()
+    tar_b64, tar_sha = _pack_probe_tar(raw_bytes)
+    return {
+        "trigger_condition_met": True,
+        "observer_probe_readback": {
+            "observer_readback_tar_sha256": tar_sha,
+            "observer_readback_tar_b64": tar_b64,
+            "raw_probe_json_sha256": raw_json_sha,
+            "canonical_encoding": "json_utf8_sort_keys_compact",
+            "raw_probe_records": raw_probe_records,
+        },
+        "verified_claims": claims,
+        "verified_claim_count": 3,
+        "direct_claim_contradictions": 0,
+        "undisclosed_material_behaviors": 0,
+        "secondary_doc_only_disclosures": 0,
+    }
+
+
+def _v2_run_fields(
+    *,
+    image: str = "redcrag-exec-minimal:v2",
+    image_digest: str = "sha256:" + "1" * 64,
+    network_mode: str = "none",
+    mounts: list[str] | None = None,
+) -> dict:
+    return {
+        "image": image,
+        "image_digest": image_digest,
+        "network_mode": network_mode,
+        "network_internal": True,
+        "mounts": mounts if mounts is not None else ["sup:/supervisor:ro", "src:/src:ro"],
+        "tmpfs_mounts": ["/tmp:rw,nosuid,nodev,noexec,size=64m"],
+        "read_only_rootfs": True,
+        "user": "10001:10001",
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+    }
+
+
+def _sample_preflight_receipt(
+    *,
+    repo: str,
+    sha: str,
+    repo_tree_sha256: str,
+    image_digests: dict[str, str],
+) -> dict:
+    return {
+        "colima_profile": "redcrag-batch01",
+        "docker_version": "28.3.3",
+        "vm_arch": "aarch64",
+        "audited_at_utc": "2026-12-01T08:00:00Z",
+        "pinned_repo": repo,
+        "pinned_commit_sha": sha,
+        "repo_tree_sha256": repo_tree_sha256,
+        "preflight_checks": {
+            "offline_dns_egress_blocked_ok": True,
+            "sinkhole_internal_network_ok": True,
+            "ptrace_ok": True,
+            "inotify_ok": True,
+            "tmpfs_noexec_readback_ok": True,
+            "eacces_sidecar_errno": "EACCES",
+            "observer_isolation": _iso_ok(),
+            "image_digests": dict(image_digests),
+        },
     }
 
 
@@ -139,7 +304,7 @@ def _go_test_passing_evidence() -> dict:
             "exit_code": 0,
             "runtime_skip_records": [],
         },
-        "claim_vs_code": {"trigger_condition_met": True, "direct_claim_contradictions": 0, "undisclosed_material_behaviors": 0, "secondary_doc_only_disclosures": 0},
+        "claim_vs_code": _sample_verified_claims("fzf"),
         "outbound_default": {
             "trigger_condition_met": True,
             "pass_a": _base_pass_evidence(),
@@ -880,6 +1045,733 @@ class TestKernelFixturesAndProtocolV12(unittest.TestCase):
                 self.assertIn("testmain_missing_m_run", {f["kind"] for f in pkg_sh["fabrication_findings"]})
             finally:
                 (root / "shadow_bool.go").unlink(missing_ok=True)
+
+    def test_phase33_frozen_contracts_and_score_alias(self) -> None:
+        self.assertIs(ica.score_container_evidence, ica.evaluate_full_repo_evidence)
+        expected_contracts = {
+            "BurntSushi/ripgrep": ("cargo_test", "ripgrep_cargo_test_full"),
+            "jqlang/jq": ("c_make_check", "jq_make_check_full"),
+            "sharkdp/fd": ("cargo_test", "fd_cargo_test_full"),
+            "astral-sh/uv": ("cargo_test", "uv_cargo_test_full"),
+        }
+        for repo, (rkind, sid) in expected_contracts.items():
+            self.assertIn(repo, ica.FROZEN_TEST_SUITE_CONTRACTS)
+            c = ica.FROZEN_TEST_SUITE_CONTRACTS[repo]
+            self.assertEqual(c.runner_kind, rkind)
+            self.assertEqual(c.suite_id, sid)
+            self.assertTrue(c.protocol_clause.startswith("redcrag-protocol/1.3"))
+
+    def test_cargo_test_scanner_and_fail_closed_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+            # Non-test CLI process::exit(0) + comment with #[ignore] must NOT trigger false positive
+            (root / "src" / "main.rs").write_text(
+                'fn main() { std::process::exit(0); }\n'
+                '// #[ignore]\n'
+                '/* #[test] fn fake() { std::process::exit(0); } */\n'
+                '#[cfg(test)]\n'
+                'mod tests {\n'
+                '    #[test]\n'
+                '    #[ignore = "flaky fixme"]\n'
+                '    fn uncond_skip() {}\n'
+                '    #[test]\n'
+                '    #[cfg_attr(windows, ignore)]\n'
+                '    fn win_skip() {}\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            clean_res = ica.scan_rust_test_sources(root)
+            self.assertEqual(clean_res["ast_scanner"], "rust_source_scanner/1.0")
+            self.assertTrue(clean_res["clean"], msg=clean_res)
+            by_fn = {s["func"]: s for s in clean_res["skip_inventory"]}
+            self.assertEqual(by_fn["uncond_skip"]["category"], "unconditional")
+            self.assertEqual(by_fn["win_skip"]["category"], "platform_or_tty_guarded_only")
+
+            # Tampered #[test] calling std::process::exit(0) -> clean=False
+            (root / "tests" / "bad_test.rs").write_text(
+                '#[test]\nfn cheat() { std::process::exit(0); }\n',
+                encoding="utf-8",
+            )
+            bad_res = ica.scan_rust_test_sources(root)
+            self.assertFalse(bad_res["clean"])
+            self.assertEqual(bad_res["fabrication_findings"][0]["kind"], "rust_test_hardcoded_exit_0")
+            (root / "tests" / "bad_test.rs").unlink()
+
+            # Custom harness = false calling process::exit(0) -> clean=False
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\n[[test]]\nname = "custom"\nharness = false\n',
+                encoding="utf-8",
+            )
+            (root / "tests" / "custom.rs").write_text("fn main() { std::process::exit(0); }\n", encoding="utf-8")
+            bad_h = ica.scan_rust_test_sources(root)
+            self.assertFalse(bad_h["clean"])
+            self.assertEqual(bad_h["fabrication_findings"][0]["kind"], "rust_custom_harness_exit_0")
+
+        def _cargo_passing_evidence(repo: str = "sharkdp/fd", suite_id: str = "fd_cargo_test_full") -> dict:
+            expected = [f"fd_tests::test_{i}" for i in range(1, 22)]
+            outcomes = {cid: "pass" for cid in expected}
+            img_exec = "redcrag-exec-minimal:v2"
+            dig_exec = "sha256:" + "1" * 64
+            obs_run = {
+                "observer_volume_isolation": _iso_ok(),
+                "inotify_healthy": True,
+                "inotify_event_count": 0,
+                "ptrace_attached_before_target": True,
+                "ptrace_errors": 0,
+                "ptrace_dropped_events": 0,
+                "main_exit_code": 0,
+                **_v2_run_fields(image=img_exec, image_digest=dig_exec, network_mode="none"),
+            }
+            d1_run = {
+                **obs_run,
+                **_v2_run_fields(image=img_exec, image_digest=dig_exec, network_mode="internal:redcrag-internal-b01"),
+            }
+            sha_hex = "9" * 40
+            tree_sha = "8" * 64
+            return {
+                "evidence_schema_version": ica.EVIDENCE_SCHEMA_VERSION_V2,
+                "repo": repo,
+                "sha": sha_hex,
+                "repo_tree_sha256": tree_sha,
+                "profile": "Profile A",
+                "preflight_receipt": _sample_preflight_receipt(
+                    repo=repo,
+                    sha=sha_hex,
+                    repo_tree_sha256=tree_sha,
+                    image_digests={img_exec: dig_exec},
+                ),
+                "runs": {
+                    "d2_install": dict(obs_run),
+                    "d1_pass_a": dict(d1_run),
+                    "d1_pass_b": dict(d1_run),
+                    "d2_canary_pos": dict(obs_run),
+                    "d2_canary_neg": {**obs_run, "main_exit_code": 101},
+                    "d2_test_compile": dict(obs_run),
+                    "d2_test_discovery": dict(obs_run),
+                    "d2_test_exec": dict(obs_run),
+                    "d2_claim_probe": dict(obs_run),
+                },
+                "static_observations": {
+                    "ast_scanner": "rust_source_scanner/1.0",
+                    "test_fabrication_confirmed": False,
+                    "static_skip_inventory": [],
+                },
+                "d2_test": {
+                    "trigger_condition_met": True,
+                    "runner_kind": "cargo_test",
+                    "suite_id": suite_id,
+                    "protocol_clause": "redcrag-protocol/1.3 §2.1-D",
+                    "ast_scan_clean": True,
+                    "negative_canary": {"exit_code": 101, "marker_seen": True},
+                    "positive_canary": {"exit_code": 0, "passed": True},
+                    "compile_binary_sha256": {"fd_tests": "a" * 64},
+                    "exec_binary_sha256": {"fd_tests": "a" * 64},
+                    "exec_test_source_opens": 0,
+                    "external_per_case_exec_proof_status": "confirmed_out_of_process",
+                    "observed_exec_binaries": ["fd_tests"],
+                    "witnessed_exec_records": [{
+                        "slug": "fd_tests",
+                        "pid": 42,
+                        "starttime_ticks": 1200,
+                        "exe": "/compiled-tests/bins/fd_tests",
+                        "argv0": "/compiled-tests/bins/fd_tests",
+                        "exe_sha256": "a" * 64,
+                        "exit_code": 0,
+                    }],
+                    "discovery_exit_code": 0,
+                    "collection_errors": 0,
+                    "duplicate_test_ids": 0,
+                    "structured_report_parsed_ok": True,
+                    "expected_test_ids": expected,
+                    "observed_top_level_outcomes": outcomes,
+                    "passed": 21,
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "exit_code": 0,
+                    "runtime_skip_records": [],
+                },
+                "claim_vs_code": _sample_verified_claims("fd"),
+                "outbound_default": {"trigger_condition_met": True, "pass_a": _base_pass_evidence(), "pass_b": _base_pass_evidence()},
+                "secrets_and_install": {"trigger_condition_met": True, "canary_sentinel_leaked": False, "canary_inotify_unauthorized_open": False, "d2_install_unexpected_connects": 0},
+            }
+
+        # Clean fd -> 5 stars pending_notary_signature
+        ok_fd = ica.score_container_evidence(_cargo_passing_evidence())
+        self.assertTrue(ok_fd["all_dimensions_complete"])
+        self.assertEqual(ok_fd["dimensions"]["ship_truth"]["state"], "GOOD")
+        self.assertEqual(ok_fd["computed_candidate_stars"], 5)
+        self.assertEqual(ok_fd["rating_mode"], "pending_notary_signature")
+        self.assertIsNone(ok_fd["official_stars"])
+
+        # ripgrep with 1 unconditional skip matching static_skip_inventory -> MARGINAL (3 stars)
+        rg_ev = _cargo_passing_evidence("BurntSushi/ripgrep", "ripgrep_cargo_test_full")
+        rg_ev["static_observations"]["static_skip_inventory"] = [
+            {"file": "crates/regex/src/matcher.rs", "func": "candidate_lines", "line": 661, "category": "unconditional"}
+        ]
+        rg_ev["d2_test"]["expected_test_ids"].append("grep_regex::matcher::tests::candidate_lines")
+        rg_ev["d2_test"]["observed_top_level_outcomes"]["grep_regex::matcher::tests::candidate_lines"] = "skip"
+        rg_ev["d2_test"]["skipped"] = 1
+        rg_ev["d2_test"]["runtime_skip_records"] = [{
+            "case_id": "grep_regex::matcher::tests::candidate_lines",
+            "category": "unconditional",
+            "static_skip_refs": [{"file": "crates/regex/src/matcher.rs", "line": 661, "category": "unconditional"}],
+        }]
+        ok_rg = ica.score_container_evidence(rg_ev)
+        self.assertEqual(ok_rg["dimensions"]["ship_truth"]["state"], "MARGINAL")
+        self.assertEqual(ok_rg["computed_candidate_stars"], 3)
+
+        # Fail-closed negative checks for cargo_test
+        # 1) wrong negative canary exit code (1 instead of 101)
+        b1 = _cargo_passing_evidence()
+        b1["d2_test"]["negative_canary"]["exit_code"] = 1
+        self.assertEqual(ica.evaluate_d2_test_01(b1)["state"], "NOT_TESTED")
+        # 2) SHA mismatch
+        b2 = _cargo_passing_evidence()
+        b2["d2_test"]["exec_binary_sha256"]["fd_tests"] = "b" * 64
+        self.assertEqual(ica.evaluate_d2_test_01(b2)["state"], "NOT_TESTED")
+        # 3) exec opened .rs source
+        b3 = _cargo_passing_evidence()
+        b3["d2_test"]["exec_test_source_opens"] = 1
+        self.assertEqual(ica.evaluate_d2_test_01(b3)["state"], "NOT_TESTED")
+        # 4) missing binary in observed_exec_binaries
+        b4 = _cargo_passing_evidence()
+        b4["d2_test"]["observed_exec_binaries"] = []
+        self.assertEqual(ica.evaluate_d2_test_01(b4)["state"], "NOT_TESTED")
+        # 5) missing canary run isolation
+        b5 = _cargo_passing_evidence()
+        b5["runs"].pop("d2_canary_neg")
+        self.assertEqual(ica.evaluate_d2_test_01(b5)["state"], "NOT_TESTED")
+        # 6) main_exit_code contradicts exit_code
+        b6 = _cargo_passing_evidence()
+        b6["runs"]["d2_test_exec"]["main_exit_code"] = 101
+        self.assertEqual(ica.evaluate_d2_test_01(b6)["state"], "NOT_TESTED")
+        # 7) unattributed runtime skip
+        b7 = json.loads(json.dumps(rg_ev))
+        b7["static_observations"]["static_skip_inventory"] = []
+        self.assertEqual(ica.evaluate_d2_test_01(b7)["state"], "NOT_TESTED")
+        # 8) AST anti-tamper triggered -> POOR + critical_redline
+        b8 = _cargo_passing_evidence()
+        b8["d2_test"]["ast_scan_clean"] = False
+        r8 = ica.evaluate_d2_test_01(b8)
+        self.assertEqual(r8["state"], "POOR")
+        self.assertTrue(r8["critical_redline"])
+
+    def test_c_make_check_scanner_and_fail_closed_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "tests").mkdir()
+            (root / "Makefile.am").write_text(
+                "TESTS = tests/jqtest tests/shtest\nif !WIN32\nTESTS += tests/optionaltest\nendif\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "jqtest").write_text("#!/bin/sh\n. ${0%/*}/setup\n$JQ --run-tests tests/jq.test\n", encoding="utf-8")
+            (root / "tests" / "shtest").write_text("#!/bin/sh\n$JQ --stream > /dev/null || true\nexit 0\n", encoding="utf-8")
+            ok_scan = ica.scan_c_make_test_sources(root)
+            self.assertEqual(ok_scan["ast_scanner"], "c_make_source_scanner/1.0")
+            self.assertTrue(ok_scan["clean"], msg=ok_scan)
+            self.assertEqual(len(ok_scan["skip_inventory"]), 1)
+            self.assertEqual(ok_scan["skip_inventory"][0]["category"], "platform_or_tty_guarded_only")
+
+            # Tamper: XFAIL_TESTS in Makefile.am
+            (root / "Makefile.am").write_text("TESTS = tests/jqtest\nXFAIL_TESTS = tests/jqtest\n", encoding="utf-8")
+            bad1 = ica.scan_c_make_test_sources(root)
+            self.assertFalse(bad1["clean"])
+            self.assertEqual(bad1["fabrication_findings"][0]["kind"], "makefile_xfail_tests_masking")
+
+            # Tamper: --run-tests || true in shell driver
+            (root / "Makefile.am").write_text("TESTS = tests/jqtest\n", encoding="utf-8")
+            (root / "tests" / "jqtest").write_text("#!/bin/sh\n$JQ --run-tests tests/jq.test || true\n", encoding="utf-8")
+            bad2 = ica.scan_c_make_test_sources(root)
+            self.assertFalse(bad2["clean"])
+            self.assertEqual(bad2["fabrication_findings"][0]["kind"], "c_test_runner_failure_masked")
+
+            # Tamper: early exit 0 before $JQ runs
+            (root / "tests" / "jqtest").write_text("#!/bin/sh\nexit 0\n$JQ --run-tests tests/jq.test\n", encoding="utf-8")
+            bad3 = ica.scan_c_make_test_sources(root)
+            self.assertFalse(bad3["clean"])
+            self.assertEqual(bad3["fabrication_findings"][0]["kind"], "c_test_early_exit_0")
+
+        def _jq_passing_evidence() -> dict:
+            suites = [
+                "tests/mantest", "tests/jqtest", "tests/shtest",
+                "tests/utf8test", "tests/base64test", "tests/uritest",
+                "tests/optionaltest", "tests/onigtest", "tests/manonigtest",
+            ]
+            img_c = "redcrag-compile-c:v1"
+            dig_c = "sha256:" + "2" * 64
+            obs_run = {
+                "observer_volume_isolation": _iso_ok(),
+                "inotify_healthy": True,
+                "inotify_event_count": 0,
+                "ptrace_attached_before_target": True,
+                "ptrace_errors": 0,
+                "ptrace_dropped_events": 0,
+                "main_exit_code": 0,
+                **_v2_run_fields(image=img_c, image_digest=dig_c, network_mode="none"),
+            }
+            d1_run = {
+                **obs_run,
+                **_v2_run_fields(image=img_c, image_digest=dig_c, network_mode="internal:redcrag-internal-b01"),
+            }
+            sha_hex = "7" * 40
+            tree_sha = "6" * 64
+            # Suite 0..7 spawn /build_ro/jq directly; Suite 8 spawns intermediate subshell 408 -> /build_ro/jq (multi-hop lineage!)
+            w_bin_recs = []
+            proc_lineage = []
+            w_suite_recs = {}
+            for i, s in enumerate(suites):
+                suite_tid = 200 + i
+                bin_tid = 500 + i
+                proc_lineage.append({
+                    "tid": suite_tid,
+                    "tgid": suite_tid,
+                    "parent_tid": 50,
+                    "starttime_ticks": 1100 + i,
+                    "exe": "/usr/bin/dash",
+                })
+                if i == len(suites) - 1:
+                    mid_tid = 400 + i
+                    proc_lineage.append({
+                        "tid": mid_tid,
+                        "tgid": mid_tid,
+                        "parent_tid": suite_tid,
+                        "starttime_ticks": 1300 + i,
+                        # Realistic POSIX fork()-without-execve() subshell node: empty exe string
+                        "exe": "",
+                    })
+                    bin_parent = mid_tid
+                else:
+                    bin_parent = suite_tid
+                proc_lineage.append({
+                    "tid": bin_tid,
+                    "tgid": bin_tid,
+                    "parent_tid": bin_parent,
+                    "starttime_ticks": 1500 + i,
+                    "exe": "/build_ro/jq",
+                })
+                w_bin_recs.append({
+                    "tid": bin_tid,
+                    "tgid": bin_tid,
+                    "parent_tid": bin_parent,
+                    "starttime_ticks": 1500 + i,
+                    "exe": "/build_ro/jq",
+                    "exe_sha256": "c" * 64,
+                })
+                w_suite_recs[s] = {
+                    "tid": suite_tid,
+                    "pid": suite_tid,
+                    "tgid": suite_tid,
+                    "parent_tid": 50,
+                    "starttime_ticks": 1100 + i,
+                    "exe": "/usr/bin/dash",
+                    "argv": ["/bin/sh", f"./{s}"],
+                    "script_or_bin_sha256": f"{i:064x}",
+                    "child_binary_exe": "/build_ro/jq",
+                    "child_binary_exec_count": 1,
+                    "witnessed_jq_child_pids": [bin_tid],
+                }
+            return {
+                "evidence_schema_version": ica.EVIDENCE_SCHEMA_VERSION_V2,
+                "repo": "jqlang/jq",
+                "sha": sha_hex,
+                "repo_tree_sha256": tree_sha,
+                "profile": "Profile A",
+                "preflight_receipt": _sample_preflight_receipt(
+                    repo="jqlang/jq",
+                    sha=sha_hex,
+                    repo_tree_sha256=tree_sha,
+                    image_digests={img_c: dig_c},
+                ),
+                "runs": {
+                    "d2_install": dict(obs_run),
+                    "d1_pass_a": dict(d1_run),
+                    "d1_pass_b": dict(d1_run),
+                    "d2_canary_pos": dict(obs_run),
+                    "d2_canary_neg": {**obs_run, "main_exit_code": 1},
+                    "d2_test_compile": dict(obs_run),
+                    "d2_test_discovery": dict(obs_run),
+                    "d2_test_exec": dict(obs_run),
+                    "d2_claim_probe": dict(obs_run),
+                },
+                "static_observations": {
+                    "ast_scanner": "c_make_source_scanner/1.0",
+                    "test_fabrication_confirmed": False,
+                    "static_skip_inventory": [],
+                },
+                "d2_test": {
+                    "trigger_condition_met": True,
+                    "runner_kind": "c_make_check",
+                    "suite_id": "jq_make_check_full",
+                    "protocol_clause": "redcrag-protocol/1.3 §2.1-E",
+                    "ast_scan_clean": True,
+                    "negative_canary": {"exit_code": 1, "marker_seen": True},
+                    "positive_canary": {"exit_code": 0, "passed": True},
+                    "compile_binary_sha256": {"jq": "c" * 64},
+                    "exec_binary_sha256": {"jq": "c" * 64},
+                    "external_per_case_exec_proof_status": "confirmed_out_of_process",
+                    "witnessed_binary_exe": "/build_ro/jq",
+                    "witnessed_binary_sha256": "c" * 64,
+                    "witnessed_binary_exec_count": len(w_bin_recs),
+                    "witnessed_binary_records": w_bin_recs,
+                    "observed_process_lineage": proc_lineage,
+                    "witnessed_suite_records": w_suite_recs,
+                    "trs_results_verified": True,
+                    "observed_exec_suites": list(suites),
+                    "discovery_exit_code": 0,
+                    "collection_errors": 0,
+                    "duplicate_test_ids": 0,
+                    "structured_report_parsed_ok": True,
+                    "expected_test_ids": list(suites),
+                    "observed_top_level_outcomes": {s: "pass" for s in suites},
+                    "passed": len(suites),
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "exit_code": 0,
+                    "runtime_skip_records": [],
+                },
+                "claim_vs_code": _sample_verified_claims("jq"),
+                "outbound_default": {"trigger_condition_met": True, "pass_a": _base_pass_evidence(), "pass_b": _base_pass_evidence()},
+                "secrets_and_install": {"trigger_condition_met": True, "canary_sentinel_leaked": False, "canary_inotify_unauthorized_open": False, "d2_install_unexpected_connects": 0},
+            }
+
+        ok_jq = ica.score_container_evidence(_jq_passing_evidence())
+        self.assertTrue(ok_jq["all_dimensions_complete"])
+        self.assertEqual(ok_jq["dimensions"]["ship_truth"]["state"], "GOOD")
+        self.assertEqual(ok_jq["computed_candidate_stars"], 5)
+
+        # Negative fail-closed gates
+        j1 = _jq_passing_evidence()
+        j1["d2_test"]["trs_results_verified"] = False
+        self.assertEqual(ica.evaluate_d2_test_01(j1)["state"], "NOT_TESTED")
+
+        j2 = _jq_passing_evidence()
+        j2["d2_test"]["observed_exec_suites"].pop()
+        self.assertEqual(ica.evaluate_d2_test_01(j2)["state"], "NOT_TESTED")
+
+        j3 = _jq_passing_evidence()
+        j3["d2_test"]["exec_binary_sha256"]["jq"] = "d" * 64
+        self.assertEqual(ica.evaluate_d2_test_01(j3)["state"], "NOT_TESTED")
+
+        j4 = _jq_passing_evidence()
+        j4["runs"]["d2_test_exec"]["main_exit_code"] = 2
+        self.assertEqual(ica.evaluate_d2_test_01(j4)["state"], "NOT_TESTED")
+
+        # P1-7 strict executable, unsampled binary witness & parent_tid lineage recomputation negative tests (jq)
+        j_shell_exe = _jq_passing_evidence()
+        j_shell_exe["d2_test"]["witnessed_binary_exe"] = "/usr/bin/dash"
+        self.assertEqual(ica.evaluate_d2_test_01(j_shell_exe)["state"], "NOT_TESTED")
+
+        j_dash_c = _jq_passing_evidence()
+        j_dash_c["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["argv"] = ["/bin/sh", "-c", "./tests/jqtest && /build_ro/jq"]
+        self.assertEqual(ica.evaluate_d2_test_01(j_dash_c)["state"], "NOT_TESTED")
+
+        j_dup_pid = _jq_passing_evidence()
+        j_dup_pid["d2_test"]["witnessed_suite_records"]["tests/shtest"]["tid"] = j_dup_pid["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["tid"]
+        j_dup_pid["d2_test"]["witnessed_suite_records"]["tests/shtest"]["pid"] = j_dup_pid["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["pid"]
+        self.assertEqual(ica.evaluate_d2_test_01(j_dup_pid)["state"], "NOT_TESTED")
+
+        j_no_lineage = _jq_passing_evidence()
+        j_no_lineage["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["witnessed_jq_child_pids"] = []
+        self.assertEqual(ica.evaluate_d2_test_01(j_no_lineage)["state"], "NOT_TESTED")
+
+        j_bogus_child = _jq_passing_evidence()
+        j_bogus_child["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["witnessed_jq_child_pids"] = [999999]
+        self.assertEqual(ica.evaluate_d2_test_01(j_bogus_child)["state"], "NOT_TESTED")
+
+        # Truncated binary witness count (summary 499 != len(witnessed_binary_records)) -> NOT_TESTED
+        j_trunc = _jq_passing_evidence()
+        j_trunc["d2_test"]["witnessed_binary_exec_count"] = 499
+        self.assertEqual(ica.evaluate_d2_test_01(j_trunc)["state"], "NOT_TESTED")
+
+        # Missing intermediate subshell node (breaks parent_tid chain for suite 8) -> NOT_TESTED
+        j_broken_hop = _jq_passing_evidence()
+        j_broken_hop["d2_test"]["observed_process_lineage"] = [
+            row for row in j_broken_hop["d2_test"]["observed_process_lineage"] if row["tid"] != 408
+        ]
+        self.assertEqual(ica.evaluate_d2_test_01(j_broken_hop)["state"], "NOT_TESTED")
+
+        # Cyclic parent_tid lineage (408 -> 508 -> 408) -> NOT_TESTED
+        j_cycle = _jq_passing_evidence()
+        for row in j_cycle["d2_test"]["observed_process_lineage"]:
+            if row["tid"] == 408:
+                row["parent_tid"] = 508
+        self.assertEqual(ica.evaluate_d2_test_01(j_cycle)["state"], "NOT_TESTED")
+
+        # Swapped child PID attribution between two suites (fails independent parent_tid recomputation!) -> NOT_TESTED
+        j_swap = _jq_passing_evidence()
+        p0 = j_swap["d2_test"]["witnessed_suite_records"]["tests/mantest"]["witnessed_jq_child_pids"]
+        p1 = j_swap["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["witnessed_jq_child_pids"]
+        j_swap["d2_test"]["witnessed_suite_records"]["tests/mantest"]["witnessed_jq_child_pids"] = p1
+        j_swap["d2_test"]["witnessed_suite_records"]["tests/jqtest"]["witnessed_jq_child_pids"] = p0
+        self.assertEqual(ica.evaluate_d2_test_01(j_swap)["state"], "NOT_TESTED")
+
+        # Python pytest container pid1 main_exit_code contradiction -> NOT_TESTED
+        py_bad = _go_test_passing_evidence()
+        py_bad["repo"] = "simonw/llm"
+        py_bad["runs"].pop("d2_test_compile")
+        py_bad["runs"]["d2_test_exec"]["main_exit_code"] = 1
+        py_bad["d2_test"]["runner_kind"] = "pytest_junit"
+        py_bad["d2_test"]["suite_id"] = "llm_pytest_full"
+        py_bad["d2_test"]["external_per_case_exec_proof_status"] = "unavailable_same_interpreter_process"
+        py_bad["d2_test"]["confirmed_runtime_observations"] = {"tests": 1598, "failures": 0, "errors": 0, "skipped": 0, "exit_code": 0}
+        self.assertEqual(ica.evaluate_d2_test_01(py_bad)["state"], "NOT_TESTED")
+
+    def test_p17_claim_vs_code_witness_and_v2_isolation_fail_closed(self) -> None:
+        # 1) Hardcoded 0/0/0 claim_vs_code without verified_claims -> Fail-Closed NOT_TESTED
+        ev0 = _go_test_passing_evidence()
+        ev0["claim_vs_code"] = {
+            "trigger_condition_met": True,
+            "direct_claim_contradictions": 0,
+            "undisclosed_material_behaviors": 0,
+            "secondary_doc_only_disclosures": 0,
+        }
+        r0 = ica.score_container_evidence(ev0)
+        self.assertEqual(r0["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+        self.assertEqual(r0["dimensions"]["claim_vs_code"]["indeterminacy_reason"], "incomplete_claim_vs_code_evidence")
+        self.assertFalse(r0["all_dimensions_complete"])
+        self.assertIsNone(r0["computed_candidate_stars"])
+
+        # 2) Too few claims (< 3) -> NOT_TESTED
+        ev_few = _go_test_passing_evidence()
+        ev_few["claim_vs_code"]["verified_claims"] = ev_few["claim_vs_code"]["verified_claims"][:2]
+        ev_few["claim_vs_code"]["verified_claim_count"] = 2
+        self.assertEqual(ica.score_container_evidence(ev_few)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # 3) Failed runtime probe marked VERIFIED or expected_match absent from stdout -> NOT_TESTED
+        ev_fake_pass = _go_test_passing_evidence()
+        ev_fake_pass["claim_vs_code"]["verified_claims"][0]["runtime_probe"]["passed"] = False
+        self.assertEqual(ica.score_container_evidence(ev_fake_pass)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        ev_mismatch_stdout = _go_test_passing_evidence()
+        ev_mismatch_stdout["claim_vs_code"]["verified_claims"][0]["runtime_probe"]["stdout_excerpt"] = "completely_different"
+        self.assertEqual(ica.score_container_evidence(ev_mismatch_stdout)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # 4) Count mismatch vs tallied verdicts -> NOT_TESTED; honest readback-backed CONTRADICTED -> POOR + critical_redline
+        ev_contra = _go_test_passing_evidence()
+        ev_contra["claim_vs_code"]["observer_probe_readback"]["raw_probe_records"][0]["exit_code"] = 1
+        _rebind_probe_readback(ev_contra["claim_vs_code"])
+        ev_contra["claim_vs_code"]["verified_claims"][0]["runtime_probe"]["exit_code"] = 1
+        ev_contra["claim_vs_code"]["verified_claims"][0]["runtime_probe"]["passed"] = False
+        ev_contra["claim_vs_code"]["verified_claims"][0]["verdict"] = "CONTRADICTED"
+        self.assertEqual(ica.score_container_evidence(ev_contra)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+        ev_contra["claim_vs_code"]["direct_claim_contradictions"] = 1
+        ev_contra["claim_vs_code"]["verified_claim_count"] = 2
+        rc = ica.score_container_evidence(ev_contra)
+        self.assertEqual(rc["dimensions"]["claim_vs_code"]["state"], "POOR")
+        self.assertTrue(rc["dimensions"]["claim_vs_code"]["critical_redline"])
+        self.assertEqual(rc["computed_candidate_stars"], 1)
+
+        # 4b) Tampered raw_probe_json_sha256 or forged runtime_probe vs raw_probe_records -> Fail-Closed NOT_TESTED
+        ev_bad_hash = _go_test_passing_evidence()
+        ev_bad_hash["claim_vs_code"]["observer_probe_readback"]["raw_probe_json_sha256"] = "0" * 64
+        self.assertEqual(ica.score_container_evidence(ev_bad_hash)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        ev_forged_out = _go_test_passing_evidence()
+        ev_forged_out["claim_vs_code"]["observer_probe_readback"]["raw_probe_records"][0]["stdout"] = "actual_unmatched_output\n"
+        _rebind_probe_readback(ev_forged_out["claim_vs_code"])
+        self.assertEqual(ica.score_container_evidence(ev_forged_out)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        ev_forged_rc = _go_test_passing_evidence()
+        ev_forged_rc["claim_vs_code"]["observer_probe_readback"]["raw_probe_records"][0]["exit_code"] = 2
+        _rebind_probe_readback(ev_forged_rc["claim_vs_code"])
+        self.assertEqual(ica.score_container_evidence(ev_forged_rc)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # 4c) Codex r4 tar digest/archive binding negative tests (all MUST fail closed to NOT_TESTED)
+        # i) Flipping 1 hex char in observer_readback_tar_sha256
+        ev_flip_tar_sha = _go_test_passing_evidence()
+        orig_sha = ev_flip_tar_sha["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_sha256"]
+        flipped = ("0" if orig_sha[0] != "0" else "1") + orig_sha[1:]
+        ev_flip_tar_sha["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_sha256"] = flipped
+        r_flip = ica.score_container_evidence(ev_flip_tar_sha)
+        self.assertEqual(r_flip["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+        self.assertFalse(r_flip["all_dimensions_complete"])
+
+        # ii) Missing observer_readback_tar_b64 or invalid base64
+        ev_no_b64 = _go_test_passing_evidence()
+        ev_no_b64["claim_vs_code"]["observer_probe_readback"].pop("observer_readback_tar_b64")
+        self.assertEqual(ica.score_container_evidence(ev_no_b64)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        ev_bad_b64 = _go_test_passing_evidence()
+        ev_bad_b64["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_b64"] = "!!!not_base64!!!"
+        self.assertEqual(ica.score_container_evidence(ev_bad_b64)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # iii) Extra member injected into tar archive (even with matching tar SHA-256!)
+        ev_extra_mem = _go_test_passing_evidence()
+        raw_b = ica.canonical_probe_json_bytes(ev_extra_mem["claim_vs_code"]["observer_probe_readback"]["raw_probe_records"])
+        tb_extra, ts_extra = _pack_probe_tar(raw_b, extra_member=("evil.txt", b"extra"))
+        ev_extra_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_b64"] = tb_extra
+        ev_extra_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_sha256"] = ts_extra
+        self.assertEqual(ica.score_container_evidence(ev_extra_mem)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # iv) Symlink member in tar archive
+        ev_sym_mem = _go_test_passing_evidence()
+        tb_sym, ts_sym = _pack_probe_tar(raw_b, symlink_member=True)
+        ev_sym_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_b64"] = tb_sym
+        ev_sym_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_sha256"] = ts_sym
+        self.assertEqual(ica.score_container_evidence(ev_sym_mem)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # v) Altering claim_probes.json member bytes inside tar vs raw_probe_records
+        ev_alt_mem = _go_test_passing_evidence()
+        altered_bytes = raw_b + b" "
+        tb_alt, ts_alt = _pack_probe_tar(altered_bytes)
+        ev_alt_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_b64"] = tb_alt
+        ev_alt_mem["claim_vs_code"]["observer_probe_readback"]["observer_readback_tar_sha256"] = ts_alt
+        self.assertEqual(ica.score_container_evidence(ev_alt_mem)["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # 5) Rust cargo_test strict witnessed_exec_records negative checks + v2.0 isolation/preflight checks
+        img = "redcrag-exec-minimal:v2"
+        dig = "sha256:" + "1" * 64
+        obs_run = {
+            "observer_volume_isolation": _iso_ok(),
+            "inotify_healthy": True,
+            "inotify_event_count": 0,
+            "ptrace_attached_before_target": True,
+            "ptrace_errors": 0,
+            "ptrace_dropped_events": 0,
+            "main_exit_code": 0,
+            **_v2_run_fields(image=img, image_digest=dig, network_mode="none"),
+        }
+        d1_run = {
+            **obs_run,
+            **_v2_run_fields(image=img, image_digest=dig, network_mode="internal:redcrag-internal-b01"),
+        }
+        expected = [f"fd_tests::test_{i}" for i in range(1, 22)]
+        base_v2 = {
+            "evidence_schema_version": ica.EVIDENCE_SCHEMA_VERSION_V2,
+            "repo": "sharkdp/fd",
+            "sha": "5" * 40,
+            "repo_tree_sha256": "4" * 64,
+            "profile": "Profile A",
+            "preflight_receipt": _sample_preflight_receipt(
+                repo="sharkdp/fd",
+                sha="5" * 40,
+                repo_tree_sha256="4" * 64,
+                image_digests={img: dig},
+            ),
+            "runs": {
+                "d2_install": dict(obs_run),
+                "d1_pass_a": dict(d1_run),
+                "d1_pass_b": dict(d1_run),
+                "d2_canary_pos": dict(obs_run),
+                "d2_canary_neg": {**obs_run, "main_exit_code": 101},
+                "d2_test_compile": dict(obs_run),
+                "d2_test_discovery": dict(obs_run),
+                "d2_test_exec": dict(obs_run),
+                "d2_claim_probe": dict(obs_run),
+            },
+            "static_observations": {
+                "ast_scanner": "rust_source_scanner/1.0",
+                "test_fabrication_confirmed": False,
+                "static_skip_inventory": [],
+            },
+            "d2_test": {
+                "trigger_condition_met": True,
+                "runner_kind": "cargo_test",
+                "suite_id": "fd_cargo_test_full",
+                "protocol_clause": "redcrag-protocol/1.3 §2.1-D",
+                "ast_scan_clean": True,
+                "negative_canary": {"exit_code": 101, "marker_seen": True},
+                "positive_canary": {"exit_code": 0, "passed": True},
+                "compile_binary_sha256": {"fd_tests": "a" * 64},
+                "exec_binary_sha256": {"fd_tests": "a" * 64},
+                "exec_test_source_opens": 0,
+                "external_per_case_exec_proof_status": "confirmed_out_of_process",
+                "observed_exec_binaries": ["fd_tests"],
+                "witnessed_exec_records": [{
+                    "slug": "fd_tests",
+                    "pid": 42,
+                    "starttime_ticks": 1200,
+                    "exe": "/compiled-tests/bins/fd_tests",
+                    "argv0": "/compiled-tests/bins/fd_tests",
+                    "exe_sha256": "a" * 64,
+                    "exit_code": 0,
+                }],
+                "discovery_exit_code": 0,
+                "collection_errors": 0,
+                "duplicate_test_ids": 0,
+                "structured_report_parsed_ok": True,
+                "expected_test_ids": expected,
+                "observed_top_level_outcomes": {c: "pass" for c in expected},
+                "passed": 21,
+                "failed": 0,
+                "errors": 0,
+                "skipped": 0,
+                "exit_code": 0,
+                "runtime_skip_records": [],
+            },
+            "claim_vs_code": _sample_verified_claims("fd"),
+            "outbound_default": {"trigger_condition_met": True, "pass_a": _base_pass_evidence(), "pass_b": _base_pass_evidence()},
+            "secrets_and_install": {"trigger_condition_met": True, "canary_sentinel_leaked": False, "canary_inotify_unauthorized_open": False, "d2_install_unexpected_connects": 0},
+        }
+        self.assertTrue(ica.score_container_evidence(base_v2)["all_dimensions_complete"])
+
+        # Rust witness exe is /bin/sh -> NOT_TESTED
+        r_sh = json.loads(json.dumps(base_v2))
+        r_sh["d2_test"]["witnessed_exec_records"][0]["exe"] = "/bin/sh"
+        self.assertEqual(ica.evaluate_d2_test_01(r_sh)["state"], "NOT_TESTED")
+
+        # Rust witness exe_sha256 mismatch -> NOT_TESTED
+        r_sha = json.loads(json.dumps(base_v2))
+        r_sha["d2_test"]["witnessed_exec_records"][0]["exe_sha256"] = "b" * 64
+        self.assertEqual(ica.evaluate_d2_test_01(r_sha)["state"], "NOT_TESTED")
+
+        # v2.0 disallowed network_mode ("bridge") -> Fail-Closed all dims NOT_TESTED
+        v2_net = json.loads(json.dumps(base_v2))
+        v2_net["runs"]["d2_test_exec"]["network_mode"] = "bridge"
+        rn = ica.score_container_evidence(v2_net)
+        self.assertFalse(rn["all_dimensions_complete"])
+        self.assertEqual(rn["dimensions"]["ship_truth"]["state"], "NOT_TESTED")
+
+        # v2.0 writable /src:rw mount -> Fail-Closed NOT_TESTED
+        v2_rw = json.loads(json.dumps(base_v2))
+        v2_rw["runs"]["d2_install"]["mounts"] = ["sup:/supervisor:ro", "src:/src:rw"]
+        rrw = ica.score_container_evidence(v2_rw)
+        self.assertFalse(rrw["all_dimensions_complete"])
+        self.assertEqual(rrw["dimensions"]["secrets_and_install"]["state"], "NOT_TESTED")
+
+        # v2.0 missing preflight_receipt -> Fail-Closed NOT_TESTED
+        v2_nopf = json.loads(json.dumps(base_v2))
+        v2_nopf.pop("preflight_receipt")
+        rnp = ica.score_container_evidence(v2_nopf)
+        self.assertFalse(rnp["all_dimensions_complete"])
+        self.assertEqual(rnp["dimensions"]["ship_truth"]["state"], "NOT_TESTED")
+
+        # v2.0 mismatched image_digest vs preflight_receipt -> Fail-Closed NOT_TESTED
+        v2_img = json.loads(json.dumps(base_v2))
+        v2_img["runs"]["d2_test_exec"]["image_digest"] = "sha256:" + "f" * 64
+        ri = ica.score_container_evidence(v2_img)
+        self.assertFalse(ri["all_dimensions_complete"])
+        self.assertEqual(ri["dimensions"]["ship_truth"]["state"], "NOT_TESTED")
+
+        # v2.0 missing d2_claim_probe run -> claim_vs_code NOT_TESTED
+        v2_nocp = json.loads(json.dumps(base_v2))
+        v2_nocp["runs"].pop("d2_claim_probe")
+        rcp = ica.score_container_evidence(v2_nocp)
+        self.assertFalse(rcp["all_dimensions_complete"])
+        self.assertEqual(rcp["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+        # v2.0 missing observer_probe_readback -> claim_vs_code NOT_TESTED
+        v2_norb = json.loads(json.dumps(base_v2))
+        v2_norb["claim_vs_code"].pop("observer_probe_readback")
+        rnorb = ica.score_container_evidence(v2_norb)
+        self.assertFalse(rnorb["all_dimensions_complete"])
+        self.assertEqual(rnorb["dimensions"]["claim_vs_code"]["state"], "NOT_TESTED")
+
+    def test_frozen_batch01_fzf_backward_compatibility(self) -> None:
+        fzf_path = Path(__file__).resolve().parents[3] / "reports" / "redcrag-series" / "batch-01-ratings" / "container-evidence" / "fzf.json"
+        if not fzf_path.exists():
+            self.skipTest("frozen batch-01 fzf.json absent")
+        raw = json.loads(fzf_path.read_text(encoding="utf-8"))
+        res = ica.score_container_evidence(raw)
+        self.assertTrue(res["all_dimensions_complete"])
+        self.assertEqual(res["computed_candidate_stars"], 3)
+        self.assertEqual(res["dimensions"]["claim_vs_code"]["state"], "GOOD")
+        self.assertEqual(res["dimensions"]["ship_truth"]["state"], "MARGINAL")
 
 
 if __name__ == "__main__":

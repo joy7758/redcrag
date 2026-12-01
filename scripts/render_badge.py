@@ -116,19 +116,19 @@ def render_badge_svg(
         reason_raw = str(disp["revocation_reason"] or "revoked")[:42]
         right_bg = "#7f1d1d"
         right_fg = "#fef2f2"
-        right_txt_raw = f"REVOKED @ {short_sha_raw} · {month_raw} · {reason_raw} · Static L3 SLA"
+        right_txt_raw = f"REVOKED @ {short_sha_raw} · {month_raw} · {reason_raw} · 6h Monitor"
         accent = "#ef4444"
     elif disp["is_stale"]:
         right_bg = "#4b5563"
         right_fg = "#f9fafb"
-        right_txt_raw = f"STALE @ {short_sha_raw} · {month_raw} · Static L3 SLA"
+        right_txt_raw = f"STALE @ {short_sha_raw} · {month_raw} · 6h Monitor"
         accent = "#9ca3af"
     elif disp["show_stars"]:
         stars = int(disp["display_stars"])
         star_glyphs = ("★" * stars) + ("☆" * (5 - stars))
         right_bg = "#15151b"
         right_fg = "#ffdc00"
-        right_txt_raw = f"{star_glyphs} {stars}/5 @ {short_sha_raw} · {month_raw} · Static L3 SLA"
+        right_txt_raw = f"{star_glyphs} {stars}/5 @ {short_sha_raw} · {month_raw} · 6h Monitor"
         accent = "#ffdc00"
     elif record.get("rating_mode") == "pending_notary_signature":
         right_bg = "#232233"
@@ -184,6 +184,61 @@ def render_badge_svg(
     hits = find_forbidden_terms(svg, is_svg=True)
     if hits:
         raise PolicyError(f"Clean-room forbidden terms detected in rendered SVG: {hits}")
+    return svg
+
+
+def render_stale_badge_svg(
+    record: dict[str, Any],
+    *,
+    inventory: dict[str, Any] | None = None,
+    target_page_url: str | None = None,
+    drill: bool = False,
+) -> str:
+    """
+    Deterministic zero-star STALE badge renderer byte-identical to render_badge_svg() for stale records.
+    Enforces operational_state == 'stale' & freshness_state == 'stale' and NEVER emits stars.
+    """
+    ov = record.get("lifecycle_overlay") or {}
+    if ov.get("operational_state") != "stale" or record.get("freshness_state") != "stale":
+        raise PolicyError(f"[{record.get('id')}] render_stale_badge_svg strictly requires stale state")
+    slug = str(record["slug"])
+    short_sha_raw = str(record["short_sha"])
+    month_raw = str(record["tested_month"])
+    repo_raw = str(record.get("repo") or "")
+    left_txt_raw = f"REDCRAG LAB · {repo_raw}"
+    right_txt_raw = f"STALE @ {short_sha_raw} · {month_raw} · 6h Monitor"
+    left_txt = html.escape(left_txt_raw, quote=True)
+    right_txt = html.escape(right_txt_raw, quote=True)
+    if target_page_url is not None:
+        href_url = _validate_url(target_page_url, drill=drill, execute_publish=False, label="badge target_page_url")
+    elif inventory and inventory.get("site_origin"):
+        site_origin = _validate_url(str(inventory["site_origin"]).rstrip("/"), drill=drill, execute_publish=False, label="site_origin")
+        href_url = f"{site_origin}/projects/{slug}/"
+    else:
+        href_url = validate_public_link_url(f"https://joy7758.github.io/redcrag/projects/{slug}/", label="badge href")
+
+    left_w = max(170, 20 + len(left_txt_raw) * 7)
+    right_w = max(250, 24 + len(right_txt_raw) * 7)
+    total_w = left_w + right_w
+    aria_esc = html.escape(f"{left_txt_raw}: {right_txt_raw}", quote=True)
+    href_esc = html.escape(href_url, quote=True)
+    title_txt = html.escape(f"{left_txt_raw}: {right_txt_raw} ({href_url})", quote=True)
+
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="28" viewBox="0 0 {total_w} 28" '
+        f'role="img" aria-label="{aria_esc}">\n'
+        f'  <title>{title_txt}</title>\n'
+        f'  <a href="{href_esc}" target="_blank" rel="noopener noreferrer">\n'
+        f'    <rect width="{left_w}" height="28" rx="4" fill="#15151b"/>\n'
+        f'    <rect x="{left_w}" width="{right_w}" height="28" rx="4" fill="#4b5563"/>\n'
+        f'    <rect x="{left_w}" width="4" height="28" fill="#9ca3af"/>\n'
+        f'    <text x="12" y="18" fill="#ffffff" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">{left_txt}</text>\n'
+        f'    <text x="{left_w + 12}" y="18" fill="#f9fafb" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">{right_txt}</text>\n'
+        f'  </a>\n'
+        f'</svg>\n'
+    )
+    if "★" in svg or "☆" in svg or find_forbidden_terms(svg, is_svg=True):
+        raise PolicyError("render_stale_badge_svg failed zero-star or clean-room invariant")
     return svg
 
 

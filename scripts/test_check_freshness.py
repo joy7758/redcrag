@@ -185,7 +185,7 @@ class TestCheckFreshness(unittest.TestCase):
     def test_drill_passes_all_cases(self) -> None:
         self.assertEqual(cf.run_drill(), 0)
 
-    def test_stale_zero_grace_purges_camo_but_never_returns_within_sla_even_with_legacy_waiver(self) -> None:
+    def test_stale_v18_6h_sla_within_and_overdue_and_legacy_v15_waiver_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             fx = _build_p1_fixture(root, include_history=False)
@@ -199,19 +199,37 @@ class TestCheckFreshness(unittest.TestCase):
             mf["targets"]["gh_pages_site"]["files"]["projects/fzf/index.html"].update({"sha256": sha256_hex(stale_html), "size_bytes": len(stale_html)})
             fx["manifest"].write_bytes(canonical_json_bytes_pretty(mf))
 
-            now = dt.datetime(2026, 11, 30, 12, 0, 0, tzinfo=dt.timezone.utc)
+            now = dt.datetime(2026, 12, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
             idx = json.loads(fx["index"].read_text(encoding="utf-8"))
             idx["records"][0]["freshness_state"] = "stale"
-            idx["records"][0]["sla_clock_start_utc"] = "2026-11-30T11:59:00Z"
+            idx["records"][0]["sla_clock_start_utc"] = "2026-12-01T10:00:00Z"
             idx["records"][0]["lifecycle_overlay"]["operational_state"] = "stale"
-            idx["records"][0]["lifecycle_overlay"]["drift_detected_at_utc"] = "2026-11-30T11:59:00Z"
+            idx["records"][0]["lifecycle_overlay"]["drift_detected_at_utc"] = "2026-12-01T10:00:00Z"
             fx["index"].write_bytes(canonical_json_bytes_pretty(idx))
 
-            # Even if legacy attestation carries authorized_static_stale_sla_hours=24, stale MUST reject (0h grace)
+            # 1) Legacy v1.5 constitutional_waiver MUST fail closed BEFORE any HTTP request
+            att_legacy = json.loads(fx["attestation"].read_text(encoding="utf-8"))
+            att_legacy["site_deploy_manifest_sha256"] = sha256_hex(fx["manifest"].read_bytes())
+            att_legacy["ratings_index_sha256"] = sha256_hex(fx["index"].read_bytes())
+            att_legacy["live_monitoring_attestation"]["constitutional_waiver"] = {"authorized_static_stale_sla_hours": 24}
+            fx["attestation"].write_bytes(canonical_json_bytes_pretty(att_legacy))
+            with patch.object(cf, "http_get_bytes", side_effect=AssertionError("Zero HTTP expected on legacy v1.5 waiver")):
+                with self.assertRaises(ValueError):
+                    cf.verify_and_purge_batch(
+                        index_path=fx["index"],
+                        inventory_path=fx["inventory"],
+                        manifest_path=fx["manifest"],
+                        site_root_dir=fx["site"],
+                        attestation_path=fx["attestation"],
+                        expected_attestation_sha256=sha256_hex(fx["attestation"].read_bytes()),
+                        receipt_log_path=root / "legacy-fail.jsonl",
+                        now_override=now,
+                    )
+
+            # 2) Valid v1.8.0 governance_authorization (6h budget) & 2h elapsed -> WITHIN_SLA (rc == 0)
             att = json.loads(fx["attestation"].read_text(encoding="utf-8"))
-            att["site_deploy_manifest_sha256"] = sha256_hex(fx["manifest"].read_bytes())
-            att["ratings_index_sha256"] = sha256_hex(fx["index"].read_bytes())
-            att["live_monitoring_attestation"]["constitutional_waiver"] = {"authorized_static_stale_sla_hours": 24}
+            att["live_monitoring_attestation"].pop("constitutional_waiver", None)
+            att["live_monitoring_attestation"]["governance_authorization"] = {"authorized_static_stale_sla_hours": 6}
             fx["attestation"].write_bytes(canonical_json_bytes_pretty(att))
             att_sha = sha256_hex(fx["attestation"].read_bytes())
 
@@ -220,35 +238,51 @@ class TestCheckFreshness(unittest.TestCase):
             bytes_map["https://redcrag.cn/ratings/badges/fzf.svg"] = stale_svg
             bytes_map["https://redcrag.cn/projects/fzf/"] = stale_html
             bytes_map["https://redcrag.cn/camo/fzf"] = stale_svg
-            log_p = root / "stale-zero-grace.jsonl"
+            log_ok = root / "stale-within-6h.jsonl"
             with (
                 patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, bytes_map[u])),
                 patch.object(cf, "http_purge", side_effect=lambda u: (purge_calls.append(u) or (200, b"ok"))),
             ):
-                rc, recs = cf.verify_and_purge_batch(
+                rc_ok, recs_ok = cf.verify_and_purge_batch(
                     index_path=fx["index"],
                     inventory_path=fx["inventory"],
                     manifest_path=fx["manifest"],
                     site_root_dir=fx["site"],
                     attestation_path=fx["attestation"],
                     expected_attestation_sha256=att_sha,
-                    receipt_log_path=log_p,
+                    receipt_log_path=log_ok,
                     now_override=now,
                 )
-            self.assertNotEqual(rc, 0)
+            self.assertEqual(rc_ok, 0)
             self.assertEqual(purge_calls, ["https://redcrag.cn/camo/fzf"])
-            self.assertEqual(recs[0]["sla_budget_hours"], 0.0)
-            self.assertEqual(recs[0]["sla_status"], "SLA_BREACH_OVERDUE")
-            self.assertTrue(recs[0]["sla_breach_incident"])
-            self.assertTrue(recs[0]["zero_grace_enforcement_missing"])
-            log_txt = log_p.read_text(encoding="utf-8")
-            self.assertNotIn("WITHIN_SLA", log_txt)
-            self.assertNotIn("PROMOTION_READBACK_OK", log_txt)
+            self.assertEqual(recs_ok[0]["sla_budget_hours"], 6.0)
+            self.assertEqual(recs_ok[0]["sla_status"], "WITHIN_SLA")
+            self.assertFalse(recs_ok[0]["sla_breach_incident"])
 
-            # Even when Camo readback fails, stale receipt MUST preserve sla_budget_hours=0.0 & zero_grace_enforcement_missing=True
+            # 3) Elapsed > 6h (7h) -> purges Camo, records SLA_BREACH_OVERDUE, exits non-zero
+            log_over = root / "stale-overdue-7h.jsonl"
+            with (
+                patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, bytes_map[u])),
+                patch.object(cf, "http_purge", return_value=(200, b"ok")),
+            ):
+                rc_ov, recs_ov = cf.verify_and_purge_batch(
+                    index_path=fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    receipt_log_path=log_over,
+                    now_override=now + dt.timedelta(hours=5),
+                )
+            self.assertNotEqual(rc_ov, 0)
+            self.assertEqual(recs_ov[0]["sla_budget_hours"], 6.0)
+            self.assertEqual(recs_ov[0]["sla_status"], "SLA_BREACH_OVERDUE")
+            self.assertTrue(recs_ov[0]["sla_breach_incident"])
+
+            # 4) Camo readback failure -> READBACK_OR_INVALIDATION_FAILED & sla_breach_incident=True
             fail_bytes_map = dict(bytes_map)
             fail_bytes_map["https://redcrag.cn/camo/fzf"] = b"<svg>WRONG_OLD</svg>"
-            log_p_fail = root / "stale-zero-grace-readback-fail.jsonl"
             with (
                 patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, fail_bytes_map[u])),
                 patch.object(cf, "http_purge", return_value=(200, b"ok")),
@@ -260,14 +294,259 @@ class TestCheckFreshness(unittest.TestCase):
                     site_root_dir=fx["site"],
                     attestation_path=fx["attestation"],
                     expected_attestation_sha256=att_sha,
-                    receipt_log_path=log_p_fail,
+                    receipt_log_path=root / "stale-readback-fail.jsonl",
                     now_override=now,
                 )
             self.assertNotEqual(rc_f, 0)
             self.assertEqual(recs_f[0]["sla_status"], "READBACK_OR_INVALIDATION_FAILED")
-            self.assertEqual(recs_f[0]["sla_budget_hours"], 0.0)
-            self.assertTrue(recs_f[0]["zero_grace_enforcement_missing"])
             self.assertTrue(recs_f[0]["sla_breach_incident"])
+
+    def test_phase33_six_probe_conditions_heartbeat_overdue_3_5h_and_mixed_index_promoted_p0_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fx = _build_p1_fixture(root, include_history=False)
+            csha = "ed173e71e44b2a5fa6264ecf232a153dee6994d0"
+
+            # Add an unpromoted scoped_unrated active record (no Camo URLs required) AND a promoted_p0_snapshot history (no Camo URLs required)
+            unp_svg = b'<svg xmlns="http://www.w3.org/2000/svg" data-star-count="0"><text>SCOPED \xc2\xb7 UNRATED @ 3333333</text></svg>'
+            unp_html = b"<html><body>owner/unp unp-3333333 33333331e44b2a5fa6264ecf232a153dee6994d0 UNRATED</body></html>"
+            p0_hist_svg = b'<svg xmlns="http://www.w3.org/2000/svg" data-star-count="0"><text>P0 ARCHIVE \xc2\xb7 SNAPSHOT @ ed173e7</text></svg>'
+            p0_hist_html = f"<html><body>junegunn/fzf fzf-p0-ed173e7 {csha} P0 ARCHIVE</body></html>".encode("utf-8")
+
+            (fx["site"] / "ratings" / "badges" / "unp.svg").write_bytes(unp_svg)
+            (fx["site"] / "projects" / "unp").mkdir(parents=True, exist_ok=True)
+            (fx["site"] / "projects" / "unp" / "index.html").write_bytes(unp_html)
+            hdir = fx["site"] / "projects" / "fzf" / "history" / "fzf-p0-ed173e7"
+            hdir.mkdir(parents=True, exist_ok=True)
+            (hdir / "badge.svg").write_bytes(p0_hist_svg)
+            (hdir / "index.html").write_bytes(p0_hist_html)
+
+            mf = json.loads(fx["manifest"].read_text(encoding="utf-8"))
+            for rel, b in (
+                ("ratings/badges/unp.svg", unp_svg),
+                ("projects/unp/index.html", unp_html),
+                ("projects/fzf/history/fzf-p0-ed173e7/badge.svg", p0_hist_svg),
+                ("projects/fzf/history/fzf-p0-ed173e7/index.html", p0_hist_html),
+            ):
+                mf["targets"]["gh_pages_site"]["files"][rel] = {"source_rel": f"site/{rel}", "sha256": sha256_hex(b), "size_bytes": len(b)}
+            fx["manifest"].write_bytes(canonical_json_bytes_pretty(mf))
+
+            idx = json.loads(fx["index"].read_text(encoding="utf-8"))
+            idx["records"][0]["rating_mode"] = "rated"
+            idx["records"][0]["lifecycle_overlay"]["updated_at_utc"] = "2026-12-01T00:00:00Z"
+            idx["records"].append({
+                "id": "unp-3333333",
+                "slug": "unp",
+                "repo": "owner/unp",
+                "commit_sha": "33333331e44b2a5fa6264ecf232a153dee6994d0",
+                "rating_mode": "scoped_unrated",
+                "official_stars": None,
+                "freshness_state": "archive_snapshot",
+                "lifecycle_overlay": {"operational_state": "archive_snapshot", "camo_purge_urls": []},
+            })
+            idx["historical_records"] = [{
+                "record": {
+                    "id": "fzf-p0-ed173e7",
+                    "slug": "fzf",
+                    "repo": "junegunn/fzf",
+                    "commit_sha": csha,
+                    "rating_mode": "pending_notary_signature",
+                    "official_stars": None,
+                    "lifecycle_overlay": {"operational_state": "archive_snapshot"},
+                },
+                "archive_meta": {
+                    "original_release_phase": "p0_archive",
+                    "archived_at": "2026-12-01T00:00:00Z",
+                    "archive_status": "promoted_p0_snapshot",
+                    "superseded_by_record_id": "fzf-ed173e7",
+                },
+            }]
+            fx["index"].write_bytes(canonical_json_bytes_pretty(idx))
+            att = json.loads(fx["attestation"].read_text(encoding="utf-8"))
+            att["site_deploy_manifest_sha256"] = sha256_hex(fx["manifest"].read_bytes())
+            att["ratings_index_sha256"] = sha256_hex(fx["index"].read_bytes())
+            att["live_monitoring_attestation"]["governance_authorization"] = {"authorized_static_stale_sla_hours": 6}
+            fx["attestation"].write_bytes(canonical_json_bytes_pretty(att))
+            att_sha = sha256_hex(fx["attestation"].read_bytes())
+
+            # Mixed-index & promoted_p0_snapshot readback MUST succeed without requiring Camo URLs on unpromoted/p0 history!
+            bmap = {
+                **fx["bytes_map"],
+                "https://redcrag.cn/ratings/badges/unp.svg": unp_svg,
+                "https://redcrag.cn/projects/unp/": unp_html,
+                "https://redcrag.cn/projects/fzf/history/fzf-p0-ed173e7/badge.svg": p0_hist_svg,
+                "https://redcrag.cn/projects/fzf/history/fzf-p0-ed173e7/": p0_hist_html,
+            }
+            with (
+                patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, bmap[u])),
+                patch.object(cf, "http_purge", return_value=(200, b"ok")),
+            ):
+                rc_mix, recs_mix = cf.verify_and_purge_batch(
+                    index_path=fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    prior_inventory_path=fx["inventory"],
+                    expected_prior_inventory_sha256=sha256_hex(fx["inventory"].read_bytes()),
+                    receipt_log_path=root / "mix.jsonl",
+                    now_override=dt.datetime(2026, 12, 1, 1, 0, 0, tzinfo=dt.timezone.utc),
+                )
+            self.assertEqual(rc_mix, 0)
+            self.assertEqual(len(recs_mix), 3)
+            self.assertTrue(all(r["sla_status"] == "PROMOTION_READBACK_OK" for r in recs_mix))
+
+            # Six-condition check_upstream_readonly: HEAD_MOVED + SENSITIVE_PATH_CHANGED + NEW_RELEASE + heartbeat overdue >= 3.5h -> exit 10 & drift-report emitted (NO heartbeat!)
+            def _mock_urlopen(req, timeout=10.0):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                class _R:
+                    def __init__(self, b): self.status, self._b = 200, b
+                    def __enter__(self): return self
+                    def __exit__(self, *_a): return False
+                    def read(self): return self._b
+                if "/commits?per_page=1" in url:
+                    return _R(json.dumps([{"sha": "9" * 40, "commit": {"committer": {"date": "2026-12-01T04:00:00Z"}}}]).encode("utf-8"))
+                if "/compare/" in url:
+                    return _R(json.dumps({"files": [{"filename": "install.sh"}]}).encode("utf-8"))
+                if "/releases/latest" in url:
+                    return _R(json.dumps({"tag_name": "v9.9.9", "published_at": "2026-12-01T04:00:00Z"}).encode("utf-8"))
+                return _R(bmap[url])
+
+            hb_p = root / "hb.json"
+            dr_p = root / "dr.json"
+            with patch("urllib.request.urlopen", side_effect=_mock_urlopen):
+                rc10, rep10 = cf.check_upstream_readonly(
+                    fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    require_audited_inputs=True,
+                    emit_heartbeat_path=hb_p,
+                    emit_drift_report_path=dr_p,
+                    last_heartbeat_utc="2026-12-01T00:00:00Z",
+                    heartbeat_overdue_hours=3.5,
+                    run_id=77,
+                    run_attempt=1,
+                    now_override=dt.datetime(2026, 12, 1, 4, 0, 0, tzinfo=dt.timezone.utc),
+                )
+            self.assertEqual(rc10, 10)
+            self.assertFalse(hb_p.exists())
+            self.assertTrue(dr_p.is_file())
+            self.assertTrue(rep10["stale_all_overdue"])
+            self.assertIn("HEAD_MOVED", rep10["trigger_conditions"])
+            self.assertIn("SENSITIVE_PATH_CHANGED", rep10["trigger_conditions"])
+            self.assertIn("NEW_RELEASE", rep10["trigger_conditions"])
+            self.assertIn("PROBE_FAILED_OR_OVERDUE", rep10["trigger_conditions"])
+            dr_doc = json.loads(dr_p.read_text(encoding="utf-8"))
+            self.assertEqual(dr_doc["artifact_name"], "drift-report-run-77-attempt-1")
+            self.assertEqual(dr_doc["drifted_slugs"], ["fzf"])
+
+            # Healthy probe with recent heartbeat (< 3.5h) -> exit 0 & emits probe-heartbeat ONLY!
+            def _mock_urlopen_ok(req, timeout=10.0):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                class _R:
+                    def __init__(self, b): self.status, self._b = 200, b
+                    def __enter__(self): return self
+                    def __exit__(self, *_a): return False
+                    def read(self): return self._b
+                if "/commits?per_page=1" in url:
+                    return _R(json.dumps([{"sha": csha}]).encode("utf-8"))
+                if "/releases/latest" in url:
+                    return _R(json.dumps({"tag_name": "v0.1", "published_at": "2026-11-01T00:00:00Z"}).encode("utf-8"))
+                return _R(bmap[url])
+
+            hb_ok_p = root / "hb-ok.json"
+            dr_ok_p = root / "dr-ok.json"
+            with patch("urllib.request.urlopen", side_effect=_mock_urlopen_ok):
+                rc0, _ = cf.check_upstream_readonly(
+                    fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    require_audited_inputs=True,
+                    emit_heartbeat_path=hb_ok_p,
+                    emit_drift_report_path=dr_ok_p,
+                    last_heartbeat_utc="2026-12-01T02:00:00Z",
+                    heartbeat_overdue_hours=3.5,
+                    run_id=78,
+                    run_attempt=1,
+                    now_override=dt.datetime(2026, 12, 1, 4, 0, 0, tzinfo=dt.timezone.utc),
+                )
+            self.assertEqual(rc0, 0)
+            self.assertTrue(hb_ok_p.is_file())
+            self.assertFalse(dr_ok_p.exists())
+            hb_doc = json.loads(hb_ok_p.read_text(encoding="utf-8"))
+            self.assertEqual(hb_doc["artifact_name"], "probe-heartbeat-run-78-attempt-1")
+            self.assertEqual(hb_doc["exit_code"], 0)
+
+            # Negative P1-2 (p1_live_probe): HTTP 200 with empty [] commits response MUST set PROBE_FAILED_OR_OVERDUE (exit 10, zero heartbeat)!
+            def _mock_urlopen_empty_head(req, timeout=10.0):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                class _R:
+                    def __init__(self, b): self.status, self._b = 200, b
+                    def __enter__(self): return self
+                    def __exit__(self, *_a): return False
+                    def read(self): return self._b
+                if "/commits?per_page=1" in url:
+                    return _R(b"[]")
+                if "/releases/latest" in url:
+                    return _R(json.dumps({"tag_name": "v0.1", "published_at": "2026-11-01T00:00:00Z"}).encode("utf-8"))
+                return _R(bmap[url])
+
+            hb_emp_live = root / "hb-emp-live.json"
+            dr_emp_live = root / "dr-emp-live.json"
+            with patch("urllib.request.urlopen", side_effect=_mock_urlopen_empty_head):
+                rc_el, rep_el = cf.check_upstream_readonly(
+                    fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    require_audited_inputs=True,
+                    emit_heartbeat_path=hb_emp_live,
+                    emit_drift_report_path=dr_emp_live,
+                    last_heartbeat_utc="2026-12-01T02:00:00Z",
+                    heartbeat_overdue_hours=3.5,
+                    run_id=79,
+                    run_attempt=1,
+                    now_override=dt.datetime(2026, 12, 1, 4, 0, 0, tzinfo=dt.timezone.utc),
+                )
+            self.assertEqual(rc_el, 10)
+            self.assertFalse(hb_emp_live.exists())
+            self.assertTrue(dr_emp_live.is_file())
+            self.assertIn("PROBE_FAILED_OR_OVERDUE", rep_el["trigger_conditions"])
+
+            # Positive P0-2: Pure cursor_state overlay (downgrades: []) passes _verify_audited_p1_inputs against signed baseline manifest!
+            pure_cursor_ov = root / "pure-cursor-overlay.json"
+            pure_cursor_ov.write_bytes(canonical_json_bytes_pretty({
+                "schema_version": "redcrag-downgrade-overlay/1.0",
+                "baseline_release_attestation_sha256": att_sha,
+                "downgrades": [],
+                "cursor_state": {"safe_watermark_run_id": 78, "processed_runs": {}},
+            }))
+            with patch("urllib.request.urlopen", side_effect=_mock_urlopen_ok):
+                rc_cur, _ = cf.check_upstream_readonly(
+                    fx["index"],
+                    inventory_path=fx["inventory"],
+                    manifest_path=fx["manifest"],
+                    site_root_dir=fx["site"],
+                    attestation_path=fx["attestation"],
+                    expected_attestation_sha256=att_sha,
+                    overlay_path=pure_cursor_ov,
+                    require_audited_inputs=True,
+                    last_heartbeat_utc="2026-12-01T02:00:00Z",
+                    heartbeat_overdue_hours=3.5,
+                    run_id=80,
+                    run_attempt=1,
+                    now_override=dt.datetime(2026, 12, 1, 4, 0, 0, tzinfo=dt.timezone.utc),
+                )
+            self.assertEqual(rc_cur, 0)
 
     def test_revocation_sla_hours_strictly_bounded_before_http(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -723,6 +1002,111 @@ class TestCheckFreshness(unittest.TestCase):
                         drift_events_path=fx["drift_events"],
                         receipt_log_path=root / "shared-fail.jsonl",
                     )
+
+    def test_p1_bootstrap_probe_rejects_empty_or_origin_camo_and_requires_real_camo_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fx0 = _build_p1_fixture(root, release_phase="p0_archive", include_history=False)
+            six_targets = [
+                ("fzf", "junegunn/fzf", "ed173e71e44b2a5fa6264ecf232a153dee6994d0"),
+                ("llm", "simonw/llm", "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f"),
+                ("ripgrep", "BurntSushi/ripgrep", "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"),
+                ("jq", "jqlang/jq", "5c001b18d7237cce1fdba63608732163f978dd23"),
+                ("fd", "sharkdp/fd", "c74413f5015d0f99006592321321e96521e5168b"),
+                ("uv", "astral-sh/uv", "aa1009661d93ac6ef143afe8c05897cb8335426f"),
+            ]
+            # 1) Unbound / empty active_camo_urls (current pre-L3 state) MUST fail closed BEFORE HTTP!
+            pt_empty = root / "pt-empty.json"
+            pt_empty.write_bytes(canonical_json_bytes_pretty({
+                "schema_version": "redcrag-p1-probe-targets/1.0",
+                "camo_probe_doc_status": "PENDING_L3_M1_REMOTE_BINDING",
+                "targets": [
+                    {"slug": sl, "repo": rp, "pinned_commit_sha": sh, "public_site_badge_url": f"https://joy7758.github.io/redcrag/ratings/badges/{sl}.svg", "active_camo_urls": []}
+                    for sl, rp, sh in six_targets
+                ],
+            }))
+            hb_out = root / "hb.json"
+            with patch("urllib.request.urlopen", side_effect=AssertionError("Zero HTTP expected on unbound Camo")):
+                with self.assertRaises(ValueError):
+                    cf.check_upstream_readonly(fx0["index"], probe_targets_path=pt_empty, emit_heartbeat_path=hb_out, run_id=9, run_attempt=1)
+            self.assertFalse(hb_out.exists())
+
+            # 2) Real bound 6 targets -> passes ONLY when genuine camo.githubusercontent.com bytes match origin SVG SHA-256!
+            pt_bound = root / "pt-bound.json"
+            pt_bound.write_bytes(canonical_json_bytes_pretty({
+                "schema_version": "redcrag-p1-probe-targets/1.0",
+                "camo_probe_doc_status": "BOUND_GITHUB_CAMO_PROBE",
+                "camo_probe_source_url": "https://github.com/joy7758/redcrag/issues/1",
+                "targets": [
+                    {
+                        "slug": sl,
+                        "repo": rp,
+                        "pinned_commit_sha": sh,
+                        "public_site_badge_url": f"https://joy7758.github.io/redcrag/ratings/badges/{sl}.svg",
+                        "active_camo_urls": [f"https://camo.githubusercontent.com/{sl}01"],
+                    }
+                    for sl, rp, sh in six_targets
+                ],
+            }))
+            svg_by_url = {}
+            for sl, _rp, _sh in six_targets:
+                sb = f'<svg xmlns="http://www.w3.org/2000/svg">{sl}</svg>'.encode("utf-8")
+                svg_by_url[f"https://joy7758.github.io/redcrag/ratings/badges/{sl}.svg"] = sb
+                svg_by_url[f"https://camo.githubusercontent.com/{sl}01"] = sb
+
+            class _FakeApi:
+                status = 200
+                def __init__(self, sha: str): self._sha = sha
+                def __enter__(self): return self
+                def __exit__(self, *_a): return False
+                def read(self): return json.dumps([{"sha": self._sha}]).encode("utf-8")
+
+            sha_by_repo = {rp: sh for _sl, rp, sh in six_targets}
+            def _fake_open(req, timeout=10.0):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                for rp, sh in sha_by_repo.items():
+                    if f"/repos/{rp}/commits" in url:
+                        return _FakeApi(sh)
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with (
+                patch("urllib.request.urlopen", side_effect=_fake_open),
+                patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, svg_by_url[u])),
+            ):
+                rc_ok, _ = cf.check_upstream_readonly(fx0["index"], probe_targets_path=pt_bound, emit_heartbeat_path=hb_out, run_id=10, run_attempt=1)
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue(hb_out.is_file())
+            hb_doc = json.loads(hb_out.read_text(encoding="utf-8"))
+            self.assertEqual(hb_doc["probe_branch"], "p1_bootstrap_probe")
+            self.assertEqual(len(hb_doc["per_slug_results"]), 6)
+            for item in hb_doc["per_slug_results"]:
+                self.assertTrue(all(c["camo_url"].startswith("https://camo.githubusercontent.com/") and c["ok"] for c in item["camo_checks"]))
+
+            # 3) Negative P1-2: HTTP 200 with empty [] commits response MUST fail closed (exit 10, NO healthy heartbeat)!
+            hb_empty_out = root / "hb-empty.json"
+            dr_empty_out = root / "dr-empty.json"
+            class _EmptyApi:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *_a): return False
+                def read(self): return b"[]"
+            with (
+                patch("urllib.request.urlopen", side_effect=lambda req, timeout=10.0: _EmptyApi()),
+                patch.object(cf, "http_get_bytes", side_effect=lambda u: (200, svg_by_url[u])),
+            ):
+                rc_emp, rep_emp = cf.check_upstream_readonly(
+                    fx0["index"],
+                    probe_targets_path=pt_bound,
+                    emit_heartbeat_path=hb_empty_out,
+                    emit_drift_report_path=dr_empty_out,
+                    run_id=11,
+                    run_attempt=1,
+                )
+            self.assertEqual(rc_emp, 10)
+            self.assertFalse(hb_empty_out.exists())
+            self.assertTrue(dr_empty_out.is_file())
+            dr_emp_doc = json.loads(dr_empty_out.read_text(encoding="utf-8"))
+            self.assertTrue(all(str(r.get("probe_status") or "").startswith("PROBE_ERROR:") for r in dr_emp_doc["per_slug_results"]))
 
 
 if __name__ == "__main__":

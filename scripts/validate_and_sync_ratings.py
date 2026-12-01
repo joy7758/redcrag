@@ -42,12 +42,19 @@ from rating_policy_v12 import (
     ARCHIVE_STATUS_VALUES,
     FDO_HEADER_REQUIRED_KEYS,
     INTEROP_ROOT,
+    PHASE33_ALLOWED_PROMOTION_SLUGS,
+    PHASE33_PROBE_TARGETS_INTEROP_REL,
+    PHASE33_PROBE_TARGETS_REPO_REL,
+    PHASE33_PROMOTION_MANIFEST_REL,
+    PHASE33_REVIEWS_REGEX,
+    PHASE33_WORKFLOW_PATHS,
     PolicyError,
     REPO_ROOT,
     SAFE_FDO_COMPONENT_RE,
     _ISO_DATE_OR_TS_RE,
     canonical_json_bytes,
     canonical_json_bytes_pretty,
+    canonical_phase33_evidence_relpath,
     compute_record_canonical_digests,
     find_forbidden_terms,
     loads_strict_json,
@@ -59,6 +66,7 @@ from rating_policy_v12 import (
     sha256_hex,
     validate_live_monitoring_attestation,
     validate_monitoring_git_dir,
+    validate_phase33_promotion_manifest,
     validate_public_link_url,
     validate_record_policy_and_lifecycle,
     validate_safe_rel_path,
@@ -94,6 +102,7 @@ ARCHIVE_META_PUBLIC_KEYS: tuple[str, ...] = (
     "revocation_notice_ref",
     "revoked_at_utc",
     "superseded_by_id",
+    "superseded_by_record_id",
     "original_release_phase",
 )
 CATALOG_LITE_DIM_SHORT_MAX_CHARS = 48
@@ -516,6 +525,7 @@ def resolve_evidence_relpath(
     record: dict[str, Any],
     *,
     is_history: bool = False,
+    archive_status: str | None = None,
     default_evidence_dir_rel: str = DEFAULT_EVIDENCE_DIR_REL,
 ) -> str:
     """Single deterministic repo-root-relative evidence path resolver shared by Stage 1, receipt binding, and L3."""
@@ -534,7 +544,7 @@ def resolve_evidence_relpath(
     slug = str(record.get("slug") or "")
     if not SAFE_FDO_COMPONENT_RE.fullmatch(slug):
         raise PolicyError(f"Invalid slug while resolving default evidence path: {slug!r}")
-    if is_history:
+    if is_history and archive_status != "promoted_p0_snapshot":
         rid = str(record.get("id") or "")
         if not SAFE_FDO_COMPONENT_RE.fullmatch(rid):
             raise PolicyError(f"Invalid id while resolving default historical evidence path: {rid!r}")
@@ -632,6 +642,8 @@ def build_layered_derived_files(
     evidence_by_slug: dict[str, dict[str, Any]],
     expected_site_files: dict[str, bytes],
     hist_ev_by_id: dict[str, dict[str, Any]] | None = None,
+    signal_flags_by_slug: dict[str, dict[str, bool | int | None]] | None = None,
+    hist_signal_flags_by_id: dict[str, dict[str, bool | int | None]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically derive catalog-lite.json, modified.csv, and all.jsonl.gz from verified inputs."""
     records = index_data.get("records")
@@ -652,7 +664,10 @@ def build_layered_derived_files(
             raise PolicyError(f"Missing verified FDO record.json bytes for {slug!r}")
         rec_file_sha = sha256_hex(expected_site_files[rec_rel])
         ov = rec.get("lifecycle_overlay") if isinstance(rec.get("lifecycle_overlay"), dict) else {}
-        sig = _derive_signal_flags(evidence_by_slug.get(slug))
+        if signal_flags_by_slug is not None and slug in signal_flags_by_slug:
+            sig = signal_flags_by_slug[slug]
+        else:
+            sig = _derive_signal_flags(evidence_by_slug.get(slug))
         dims_lite: dict[str, dict[str, Any]] = {}
         for dk in ("ship_truth", "claim_vs_code", "outbound_default", "secrets_and_install"):
             dv = (rec.get("dimensions") or {}).get(dk) or {}
@@ -746,7 +761,10 @@ def build_layered_derived_files(
             h_file_sha,
         ))
 
-        h_sig = _derive_signal_flags((hist_ev_by_id or {}).get(hid))
+        if hist_signal_flags_by_id is not None and hid in hist_signal_flags_by_id:
+            h_sig = hist_signal_flags_by_id[hid]
+        else:
+            h_sig = _derive_signal_flags((hist_ev_by_id or {}).get(hid))
         h_line_obj = dict(hrec)
         h_line_obj["record_depth"] = "history"
         h_line_obj["record_json_sha256"] = h_file_sha
@@ -973,10 +991,14 @@ def compute_site_deploy_manifest(
             _add_site(f"projects/{slug}/{fname}", f"projects/{slug}/{fname}")
     for h_entry in historical_records:
         h_rec = h_entry["record"]
+        h_meta = h_entry.get("archive_meta") or {}
         slug = str(h_rec["slug"])
         hid = str(h_rec["id"])
         for fname in ("index.html", "fdo-header.json", "record.json", "badge.svg"):
             _add_site(f"projects/{slug}/history/{hid}/{fname}", f"projects/{slug}/history/{hid}/{fname}")
+        if h_meta.get("archive_status") == "promoted_p0_snapshot":
+            for fname in ("frozen-p0-record.json", "frozen-p0-fdo-header.json"):
+                _add_site(f"projects/{slug}/history/{hid}/{fname}", f"projects/{slug}/history/{hid}/{fname}")
 
     assets_dir = site_res / "assets"
     if assets_dir.exists():
@@ -993,7 +1015,18 @@ def compute_site_deploy_manifest(
         _add_interop_to_target(main_repo_files, derived_rel, derived_rel)
     _add_interop_to_target(main_repo_files, "ratings/published-camo-inventory.json", "ratings/published-camo-inventory.json")
     _add_interop_to_target(main_repo_files, "ratings/drift-events.jsonl", "ratings/drift-events.jsonl")
+    if (repo_res / PHASE33_PROBE_TARGETS_REPO_REL).exists():
+        pt_data = read_bytes_dirfd_from_root(repo_res, PHASE33_PROBE_TARGETS_REPO_REL)
+        _check_ustar_path(PHASE33_PROBE_TARGETS_INTEROP_REL)
+        main_repo_files[PHASE33_PROBE_TARGETS_INTEROP_REL] = {
+            "source_rel": PHASE33_PROBE_TARGETS_REPO_REL,
+            "sha256": sha256_hex(pt_data),
+            "size_bytes": len(pt_data),
+        }
     _add_interop_to_target(main_repo_files, ".github/workflows/freshness-monitor.yml", ".github/workflows/freshness-monitor.yml")
+    for opt_wf in (".github/workflows/apply-stale-downgrade.yml", ".github/workflows/deploy-l3-pages.yml"):
+        if opt_wf in interop_ov or (interop_res / opt_wf).exists():
+            _add_interop_to_target(main_repo_files, opt_wf, opt_wf)
     _add_interop_to_target(main_repo_files, ".github/ISSUE_TEMPLATE/rating-request.yml", ".github/ISSUE_TEMPLATE/rating-request.yml")
     for rec in records:
         slug = rec["slug"]
@@ -1002,6 +1035,7 @@ def compute_site_deploy_manifest(
             _add_interop_to_target(main_repo_files, f"ratings/projects/{slug}/{fname}", f"ratings/projects/{slug}/{fname}")
     for h_entry in historical_records:
         h_rec = h_entry["record"]
+        h_meta = h_entry.get("archive_meta") or {}
         slug = str(h_rec["slug"])
         hid = str(h_rec["id"])
         for fname in ("fdo-header.json", "record.json", "badge.svg"):
@@ -1010,6 +1044,13 @@ def compute_site_deploy_manifest(
                 f"ratings/projects/{slug}/history/{hid}/{fname}",
                 f"ratings/projects/{slug}/history/{hid}/{fname}",
             )
+        if h_meta.get("archive_status") == "promoted_p0_snapshot":
+            for fname in ("frozen-p0-record.json", "frozen-p0-fdo-header.json"):
+                _add_interop_to_target(
+                    main_repo_files,
+                    f"ratings/projects/{slug}/history/{hid}/{fname}",
+                    f"ratings/projects/{slug}/history/{hid}/{fname}",
+                )
 
     for sname in (
         "rating_policy_v12.py",
@@ -1017,17 +1058,21 @@ def compute_site_deploy_manifest(
         "render_project_page.py",
         "validate_and_sync_ratings.py",
         "check_freshness.py",
+        "apply_stale_downgrade.py",
+        "export_signing_payloads.py",
         "isolated_container_audit.py",
         "batch_static_scanner.py",
         "go_test_ast_scan.go",
         "pid_observer.c",
         "run_batch01_container_audits.py",
+        "run_phase33_container_audits.py",
         "test_isolated_container_audit.py",
         "test_batch_static_scanner.py",
         "test_render_badge.py",
         "test_render_project_page.py",
         "test_validate_and_sync_ratings.py",
         "test_check_freshness.py",
+        "test_apply_stale_downgrade.py",
     ):
         sp = interop_res / "scripts" / sname
         if sp.exists():
@@ -1057,12 +1102,19 @@ def required_review_artifact_paths(
     historical_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     precomputed_hashes: dict[str, str] | None = None,
     default_evidence_dir_rel: str = DEFAULT_EVIDENCE_DIR_REL,
+    release_phase: str = "p0_archive",
+    promotion_manifest: dict[str, Any] | None = None,
+    promotion_manifest_rel: str | None = None,
+    live_att: dict[str, Any] | None = None,
+    exclude_relpaths: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, str]:
-    """Return every release-critical file whose SHA-256 MUST be bound inside Stage 2/3 review receipts."""
+    """Return every release-critical file whose SHA-256 MUST be bound inside Stage 2/3 review receipts (strictly non-self-referential)."""
     req: dict[str, str] = {}
     for t in manifest.get("targets", {}).values():
         for e in t.get("files", {}).values():
-            req[e["source_rel"]] = e["sha256"]
+            srel = e["source_rel"]
+            if srel not in exclude_relpaths:
+                req[srel] = e["sha256"]
 
     extra_rels = [
         "design/redcrag-brand-and-site/site-deploy-manifest.json",
@@ -1086,6 +1138,41 @@ def required_review_artifact_paths(
     ):
         if _is_batch03_workspace(repo_root) or (repo_res / p32_rel).exists():
             extra_rels.append(p32_rel)
+
+    if release_phase == "p1_live_monitored":
+        for p33_rel in (
+            "docs/红岩-项目宪法-v1.7.0.md",
+            "docs/红岩-项目宪法-v1.8.0.md",
+            "docs/plans/2026-12-01-redcrag-v3-phase33-p1-stars-plan.md",
+            "docs/reviews/2026-12-01-redcrag-v3-phase32-to-33-p1-stars-prebuild-r10.md",
+            PHASE33_PROBE_TARGETS_REPO_REL,
+        ):
+            if _is_batch03_workspace(repo_root) or (repo_res / p33_rel).exists():
+                extra_rels.append(p33_rel)
+        pm_rel = promotion_manifest_rel or (
+            PHASE33_PROMOTION_MANIFEST_REL if (repo_res / PHASE33_PROMOTION_MANIFEST_REL).exists() else None
+        )
+        if pm_rel:
+            extra_rels.append(pm_rel)
+        if isinstance(promotion_manifest, dict):
+            m1_rcpt = str(promotion_manifest.get("m1_postbuild_receipt_path") or "").strip()
+            if not m1_rcpt or not re.fullmatch(PHASE33_REVIEWS_REGEX, m1_rcpt):
+                raise PolicyError(
+                    f"p1_live_monitored requires distinct signed M1 post-build review receipt binding, got {m1_rcpt!r}"
+                )
+            if m1_rcpt in exclude_relpaths:
+                raise PolicyError(
+                    f"M1 post-build review receipt {m1_rcpt!r} MUST be distinct from the M2 post-build receipt under verification"
+                )
+            extra_rels.append(m1_rcpt)
+        if isinstance(live_att, dict):
+            for snap_rel in (
+                live_att.get("github_run_snapshot_path"),
+                (live_att.get("probe_heartbeat_artifact") or {}).get("snapshot_path"),
+            ):
+                if isinstance(snap_rel, str) and snap_rel.strip():
+                    extra_rels.append(snap_rel.strip())
+
     for rec in records:
         if rec.get("slug"):
             extra_rels.append(
@@ -1093,12 +1180,20 @@ def required_review_artifact_paths(
             )
     for h_entry in historical_records:
         h_rec = h_entry.get("record") or {}
+        h_meta = h_entry.get("archive_meta") or {}
         if h_rec.get("slug") and h_rec.get("id"):
             extra_rels.append(
-                resolve_evidence_relpath(h_rec, is_history=True, default_evidence_dir_rel=default_evidence_dir_rel)
+                resolve_evidence_relpath(
+                    h_rec,
+                    is_history=True,
+                    archive_status=h_meta.get("archive_status"),
+                    default_evidence_dir_rel=default_evidence_dir_rel,
+                )
             )
 
     for rel in extra_rels:
+        if rel in exclude_relpaths:
+            continue
         if precomputed_hashes and rel in precomputed_hashes:
             req[rel] = precomputed_hashes[rel]
         else:
@@ -1169,6 +1264,54 @@ def _walk_regular_files_rel(base_root: Path, rel_prefix: str) -> dict[str, bytes
     return out
 
 
+def _resolve_and_verify_promotion_manifest(
+    repo_root: Path,
+    *,
+    release_phase: str,
+    pub_der: bytes | None,
+    expected_pubkey_sha256: str,
+    promotion_manifest_path: Path | None = None,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Load and Ed25519-verify phase33-promotion-manifest.json under p1_live_monitored."""
+    if release_phase != "p1_live_monitored":
+        if promotion_manifest_path is not None:
+            raise PolicyError("--promotion-manifest is only allowed under p1_live_monitored")
+        return None, None, None
+    repo_res = repo_root.resolve()
+    pm_rel: str | None = None
+    if promotion_manifest_path is not None:
+        pm_res = (
+            promotion_manifest_path.resolve()
+            if promotion_manifest_path.is_absolute()
+            else resolve_safe_repo_path(repo_root, promotion_manifest_path.as_posix())
+        )
+        if repo_res not in pm_res.parents:
+            raise PolicyError(f"--promotion-manifest must reside inside repo_root: {pm_res}")
+        pm_rel = pm_res.relative_to(repo_res).as_posix()
+    elif (repo_res / PREWORK_ARCHIVE_REL).exists():
+        pm_rel = PHASE33_PROMOTION_MANIFEST_REL
+        if not (repo_res / pm_rel).exists():
+            raise PolicyError(
+                f"p1_live_monitored with Batch 03 frozen archive requires signed {PHASE33_PROMOTION_MANIFEST_REL}"
+            )
+    elif (repo_res / PHASE33_PROMOTION_MANIFEST_REL).exists():
+        pm_rel = PHASE33_PROMOTION_MANIFEST_REL
+    else:
+        return None, None, None
+
+    if pub_der is None:
+        raise PolicyError("--notary-pubkey-der required to verify phase33-promotion-manifest.json")
+    pm_bytes = read_bytes_dirfd_from_root(repo_root, pm_rel)
+    pm_obj = loads_strict_json(pm_bytes.decode("utf-8"), label=pm_rel)
+    validate_phase33_promotion_manifest(
+        pm_obj,
+        repo_root=repo_root,
+        pub_der=pub_der,
+        expected_pubkey_sha256=expected_pubkey_sha256,
+    )
+    return pm_obj, pm_rel, sha256_hex(pm_bytes)
+
+
 def verify_prework_frozen_archive_manifest(
     repo_root: Path,
     *,
@@ -1176,13 +1319,17 @@ def verify_prework_frozen_archive_manifest(
     expected_site_files: dict[str, bytes] | None = None,
     expected_interop_files: dict[str, bytes] | None = None,
     require_manifest: bool = False,
+    promotion_manifest: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """
     Byte-level verification against prework-frozen-archive-sha256.json:
     - 47 exact files under batch-01-ratings/, batch-02-ratings/, v3-phase31/ (0 add/del/mod)
     - 213 pre-existing docs/reviews/* entries via path_sha256 -> file_sha256 (0 del/mod, append-only regex for new)
     - 6 protected lock/plan files exact SHA-256
-    - 15 retained repos in index_data['records'] (0 moved to historical) + 30+30 Phase 3.1 dual-target bytes.
+    - Under p0_archive: all 15 retained repos unchanged in active records + 30+30 dual-target bytes.
+    - Under p1_live_monitored: requires verified promotion_manifest; 15-|P| unpromoted repos unchanged byte-for-byte;
+      |P| promoted repos preserve original frozen P0 bytes verbatim at history/<old_p0_id>/frozen-p0-{record,fdo-header}.json
+      in BOTH targets, matching prework-frozen-archive-sha256.json and promotion_manifest hashes.
     """
     repo_res = repo_root.resolve()
     manifest_p = repo_res / PREWORK_ARCHIVE_REL
@@ -1191,12 +1338,25 @@ def verify_prework_frozen_archive_manifest(
             raise PolicyError(f"Missing required pre-work frozen archive manifest: {PREWORK_ARCHIVE_REL}")
         return {"skipped": 1}
 
-    pre = loads_strict_json(read_bytes_dirfd_from_root(repo_root, PREWORK_ARCHIVE_REL).decode("utf-8"), label=PREWORK_ARCHIVE_REL)
+    pre_bytes = read_bytes_dirfd_from_root(repo_root, PREWORK_ARCHIVE_REL)
+    pre_sha = sha256_hex(pre_bytes)
+    pre = loads_strict_json(pre_bytes.decode("utf-8"), label=PREWORK_ARCHIVE_REL)
     att_rel = str(pre.get("phase31_attestation_path") or "")
     att_bytes = read_bytes_dirfd_from_root(repo_root, att_rel)
     if sha256_hex(att_bytes) != pre.get("phase31_attestation_sha256"):
         raise PolicyError(f"Prework phase31 attestation SHA mismatch for {att_rel}")
     att_obj = loads_strict_json(att_bytes.decode("utf-8"), label=att_rel)
+
+    rel_phase = str((index_data or {}).get("release_phase") or "p0_archive")
+    promoted_map: dict[str, dict[str, Any]] = {}
+    if rel_phase == "p1_live_monitored":
+        if not isinstance(promotion_manifest, dict):
+            raise PolicyError("p1_live_monitored prework archive verification requires verified phase33-promotion-manifest.json")
+        if promotion_manifest.get("prework_frozen_archive_sha256") != pre_sha:
+            raise PolicyError("phase33-promotion-manifest.prework_frozen_archive_sha256 mismatch vs prework-frozen-archive-sha256.json")
+        promoted_map = dict(promotion_manifest.get("promotions") or {})
+        if not (1 <= len(promoted_map) <= 6) or not set(promoted_map.keys()).issubset(PHASE33_ALLOWED_PROMOTION_SLUGS):
+            raise PolicyError("phase33-promotion-manifest.promotions must be a 1..6 subset of Phase 3.3 allowed slugs")
 
     # 1) Exact prefixes (47 files: 0 add / 0 del / 0 mod)
     exp_exact: dict[str, str] = dict(pre.get("protected_exact_files") or {})
@@ -1214,7 +1374,11 @@ def verify_prework_frozen_archive_manifest(
 
     # 2) Append-only docs/reviews/ (all 213 pre-existing entries intact + new receipts match regex)
     rev_pref = str(pre.get("protected_append_only_prefix") or "docs/reviews/")
-    allowed_re = re.compile(str(pre.get("protected_append_only_allowed_new_regex") or r"^$"))
+    allowed_re = re.compile(
+        PHASE33_REVIEWS_REGEX
+        if rel_phase == "p1_live_monitored"
+        else str(pre.get("protected_append_only_allowed_new_regex") or r"^$")
+    )
     exp_rev_map: dict[str, str] = dict(pre.get("protected_append_only_path_sha256_map") or {})
     exp_rev_count = int(pre.get("protected_append_only_count") or 0)
     if len(exp_rev_map) != exp_rev_count:
@@ -1228,7 +1392,8 @@ def verify_prework_frozen_archive_manifest(
                 raise PolicyError(f"Protected historical review modified: {rel}")
             seen_existing_rev.add(rel_sha)
         elif not allowed_re.fullmatch(rel):
-            raise PolicyError(f"Unexpected non-phase32 file added under {rev_pref}: {rel}")
+            tag = "non-phase33" if rel_phase == "p1_live_monitored" else "non-phase32"
+            raise PolicyError(f"Unexpected {tag} file added under {rev_pref}: {rel}")
     if seen_existing_rev != set(exp_rev_map.keys()):
         raise PolicyError(f"Protected historical review(s) deleted: {len(exp_rev_map) - len(seen_existing_rev)} missing")
 
@@ -1242,28 +1407,93 @@ def verify_prework_frozen_archive_manifest(
     # 4) 15 retained repos in index_data + Phase 3.1 dual-target 30+30 bytes
     ret = pre.get("retained_15_repos") or {}
     ret_recs = {r["slug"]: r for r in (ret.get("records") or [])}
+    unknown_promos = set(promoted_map.keys()) - set(ret_recs.keys())
+    if unknown_promos:
+        raise PolicyError(f"Promoted slugs not in retained_15_repos: {sorted(unknown_promos)}")
+
+    att_site_files = (att_obj.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+    att_main_files = (att_obj.get("targets") or {}).get("github_main_repo", {}).get("files", {})
+    ret_site_files: dict[str, str] = dict(ret.get("gh_pages_site_files") or {})
+    ret_main_files: dict[str, str] = dict(ret.get("github_main_repo_files") or {})
+
     if index_data is not None:
         cur_by_slug = {r.get("slug"): r for r in (index_data.get("records") or []) if isinstance(r, dict)}
+        hist_by_id = {
+            str(h["record"]["id"]): h
+            for h in (index_data.get("historical_records") or [])
+            if isinstance(h, dict) and isinstance(h.get("record"), dict)
+        }
         for slug, exp_r in ret_recs.items():
             cur = cur_by_slug.get(slug)
             if cur is None:
                 raise PolicyError(f"Retained repo {slug!r} missing from active index.json['records']")
-            for k in ("id", "repo", "commit_sha", "canonical_record_sha256"):
-                if cur.get(k) != exp_r.get(k):
-                    raise PolicyError(f"Retained repo {slug!r} field {k} drifted: {cur.get(k)!r} != {exp_r.get(k)!r}")
+            if slug in promoted_map:
+                p_ent = promoted_map[slug]
+                old_id = str(exp_r["id"])
+                if p_ent["old_p0_id"] != old_id or p_ent["old_canonical_record_sha256"] != exp_r["canonical_record_sha256"]:
+                    raise PolicyError(f"Promoted repo {slug!r} manifest old_p0_id/canonical_record_sha256 mismatch vs prework")
+                if cur.get("id") != p_ent["new_p1_id"] or cur.get("supersedes_record_id") != old_id:
+                    raise PolicyError(f"Promoted repo {slug!r} active id/supersedes_record_id mismatch")
+                if cur.get("repo") != exp_r.get("repo") or cur.get("commit_sha") != exp_r.get("commit_sha"):
+                    raise PolicyError(f"Promoted repo {slug!r} repo/commit_sha drifted")
+                if cur.get("rating_mode") != "rated" or cur.get("official_stars") is None:
+                    raise PolicyError(f"Promoted repo {slug!r} must be rated with non-null official_stars")
+                h_item = hist_by_id.get(old_id)
+                if not h_item:
+                    raise PolicyError(f"Promoted repo {slug!r} missing historical promoted_p0_snapshot entry for {old_id!r}")
+                h_rec = h_item["record"]
+                h_meta = h_item.get("archive_meta") or {}
+                if (
+                    h_rec.get("slug") != slug
+                    or h_rec.get("canonical_record_sha256") != exp_r["canonical_record_sha256"]
+                    or h_meta.get("original_release_phase") != "p0_archive"
+                    or h_meta.get("archive_status") != "promoted_p0_snapshot"
+                    or h_meta.get("superseded_by_record_id") != p_ent["new_p1_id"]
+                ):
+                    raise PolicyError(f"Promoted repo {slug!r} historical_records entry {old_id!r} failed promoted_p0_snapshot check")
+            else:
+                for k in ("id", "repo", "commit_sha", "canonical_record_sha256"):
+                    if cur.get(k) != exp_r.get(k):
+                        raise PolicyError(f"Retained repo {slug!r} field {k} drifted: {cur.get(k)!r} != {exp_r.get(k)!r}")
+                if rel_phase == "p1_live_monitored":
+                    if cur.get("rating_mode") not in {"scoped_unrated", "pending_notary_signature"} or cur.get("official_stars") is not None:
+                        raise PolicyError(f"Unpromoted retained repo {slug!r} must remain zero-star in p1_live_monitored")
 
-    att_site_files = (att_obj.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
-    att_main_files = (att_obj.get("targets") or {}).get("github_main_repo", {}).get("files", {})
-    if expected_site_files is not None:
-        for tpath, exp_sha in (ret.get("gh_pages_site_files") or {}).items():
-            if att_site_files.get(tpath, {}).get("sha256") != exp_sha:
-                raise PolicyError(f"Retained attestation mismatch for gh_pages_site:{tpath}")
+    for tpath, exp_sha in ret_site_files.items():
+        if att_site_files.get(tpath, {}).get("sha256") != exp_sha:
+            raise PolicyError(f"Retained attestation mismatch for gh_pages_site:{tpath}")
+        parts = tpath.split("/")
+        slug_t = parts[1] if len(parts) == 3 and parts[0] == "projects" else ""
+        fname_t = parts[2] if len(parts) == 3 and parts[0] == "projects" else ""
+        if slug_t in promoted_map and fname_t in {"record.json", "fdo-header.json"}:
+            p_ent = promoted_map[slug_t]
+            exp_key = "old_record_json_sha256" if fname_t == "record.json" else "old_fdo_header_json_sha256"
+            if p_ent[exp_key] != exp_sha:
+                raise PolicyError(f"Promotion manifest {slug_t}.{exp_key} != prework gh_pages_site:{tpath}")
+            if expected_site_files is not None:
+                frozen_path = f"projects/{slug_t}/history/{p_ent['old_p0_id']}/frozen-p0-{fname_t}"
+                if frozen_path not in expected_site_files or sha256_hex(expected_site_files[frozen_path]) != exp_sha:
+                    raise PolicyError(f"Promoted gh_pages_site frozen P0 snapshot mismatch: {frozen_path}")
+        elif expected_site_files is not None:
             if tpath not in expected_site_files or sha256_hex(expected_site_files[tpath]) != exp_sha:
                 raise PolicyError(f"Retained gh_pages_site byte drift in {tpath}")
-    if expected_interop_files is not None:
-        for tpath, exp_sha in (ret.get("github_main_repo_files") or {}).items():
-            if att_main_files.get(tpath, {}).get("sha256") != exp_sha:
-                raise PolicyError(f"Retained attestation mismatch for github_main_repo:{tpath}")
+
+    for tpath, exp_sha in ret_main_files.items():
+        if att_main_files.get(tpath, {}).get("sha256") != exp_sha:
+            raise PolicyError(f"Retained attestation mismatch for github_main_repo:{tpath}")
+        parts = tpath.split("/")
+        slug_t = parts[2] if len(parts) == 4 and parts[0] == "ratings" and parts[1] == "projects" else ""
+        fname_t = parts[3] if len(parts) == 4 and parts[0] == "ratings" and parts[1] == "projects" else ""
+        if slug_t in promoted_map and fname_t in {"record.json", "fdo-header.json"}:
+            p_ent = promoted_map[slug_t]
+            exp_key = "old_record_json_sha256" if fname_t == "record.json" else "old_fdo_header_json_sha256"
+            if p_ent[exp_key] != exp_sha:
+                raise PolicyError(f"Promotion manifest {slug_t}.{exp_key} != prework github_main_repo:{tpath}")
+            if expected_interop_files is not None:
+                frozen_path = f"ratings/projects/{slug_t}/history/{p_ent['old_p0_id']}/frozen-p0-{fname_t}"
+                if frozen_path not in expected_interop_files or sha256_hex(expected_interop_files[frozen_path]) != exp_sha:
+                    raise PolicyError(f"Promoted github_main_repo frozen P0 snapshot mismatch: {frozen_path}")
+        elif expected_interop_files is not None:
             if tpath not in expected_interop_files or sha256_hex(expected_interop_files[tpath]) != exp_sha:
                 raise PolicyError(f"Retained github_main_repo byte drift in {tpath}")
 
@@ -1272,6 +1502,7 @@ def verify_prework_frozen_archive_manifest(
         "review_files": exp_rev_count,
         "lock_files": len(exp_locks),
         "retained_repos": len(ret_recs),
+        "promoted_repos": len(promoted_map),
     }
 
 
@@ -1280,10 +1511,13 @@ def verify_batch03_candidate_reconciliation(
     index_data: dict[str, Any],
     *,
     require_candidates: bool = False,
+    promotion_manifest: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """
     Enforce exact 1-to-1 candidate reconciliation including `id` and exact
     15 retained + 85 Batch 03 = 100 disjoint union in active index.json['records'].
+    Under p1_live_monitored, replaces ONLY the |P| signed whitelist pairs (slug, old_p0_id)
+    with (slug, new_p1_id) and allows ONLY the matching |P| promoted_p0_snapshot historical entries.
     """
     repo_res = repo_root.resolve()
     cand_p = repo_res / BATCH03_CANDIDATES_REL
@@ -1294,8 +1528,9 @@ def verify_batch03_candidate_reconciliation(
         return {"skipped": 1}
 
     cand_doc = loads_strict_json(read_bytes_dirfd_from_root(repo_root, BATCH03_CANDIDATES_REL).decode("utf-8"), label=BATCH03_CANDIDATES_REL)
-    if index_data.get("release_phase") != "p0_archive":
-        raise PolicyError(f"Batch 03 index.json release_phase must be 'p0_archive', got {index_data.get('release_phase')!r}")
+    rel_phase = str(index_data.get("release_phase") or "")
+    if rel_phase not in {"p0_archive", "p1_live_monitored"}:
+        raise PolicyError(f"Batch 03 index.json release_phase must be 'p0_archive' or 'p1_live_monitored', got {rel_phase!r}")
     cands = cand_doc.get("candidates")
     if not isinstance(cands, list) or len(cands) != 85:
         raise PolicyError(f"batch-03-candidates.json must contain 85 candidates, got {len(cands) if isinstance(cands, list) else type(cands)}")
@@ -1327,10 +1562,36 @@ def verify_batch03_candidate_reconciliation(
             raise PolicyError(f"[{pair[0]}] Batch 03 initial_monitoring_policy must be 'p0_archive'")
 
     if pre_p.exists():
-        if index_data.get("historical_records"):
-            raise PolicyError("Batch 03 must not rewrite or append historical_records")
         pre = loads_strict_json(read_bytes_dirfd_from_root(repo_root, PREWORK_ARCHIVE_REL).decode("utf-8"), label=PREWORK_ARCHIVE_REL)
-        retained_pairs = {(str(r["slug"]), str(r["id"])) for r in (pre.get("retained_15_repos", {}).get("records") or [])}
+        retained_raw = [(str(r["slug"]), str(r["id"])) for r in (pre.get("retained_15_repos", {}).get("records") or [])]
+        if rel_phase == "p0_archive":
+            if index_data.get("historical_records"):
+                raise PolicyError("Batch 03 p0_archive must not rewrite or append historical_records")
+            retained_pairs = set(retained_raw)
+        else:
+            if not isinstance(promotion_manifest, dict):
+                raise PolicyError("p1_live_monitored Batch 03 reconciliation requires verified phase33-promotion-manifest.json")
+            promos = dict(promotion_manifest.get("promotions") or {})
+            retained_pairs = set()
+            expected_promoted_hist: set[tuple[str, str]] = set()
+            for r_slug, r_old_id in retained_raw:
+                if r_slug in promos:
+                    if promos[r_slug]["old_p0_id"] != r_old_id:
+                        raise PolicyError(f"Promotion manifest old_p0_id mismatch for {r_slug!r}: {promos[r_slug]['old_p0_id']!r} != {r_old_id!r}")
+                    retained_pairs.add((r_slug, str(promos[r_slug]["new_p1_id"])))
+                    expected_promoted_hist.add((r_slug, r_old_id))
+                else:
+                    retained_pairs.add((r_slug, r_old_id))
+            hist_promoted_pairs: set[tuple[str, str]] = set()
+            for h_item in index_data.get("historical_records") or []:
+                h_meta = h_item.get("archive_meta") or {}
+                h_rec = h_item.get("record") or {}
+                if h_meta.get("archive_status") == "promoted_p0_snapshot":
+                    hist_promoted_pairs.add((str(h_rec.get("slug") or ""), str(h_rec.get("id") or "")))
+            if hist_promoted_pairs != expected_promoted_hist:
+                raise PolicyError(
+                    f"promoted_p0_snapshot historical set mismatch: got={sorted(hist_promoted_pairs)} expected={sorted(expected_promoted_hist)}"
+                )
         if not retained_pairs.isdisjoint(cand_by_pair.keys()):
             raise PolicyError(f"Retained 15 repos overlap with Batch 03 candidates: {retained_pairs & set(cand_by_pair.keys())}")
         expected_union = retained_pairs | set(cand_by_pair.keys())
@@ -1905,6 +2166,55 @@ def verify_fdo_trees_against_index(
         raise PolicyError(f"Interop ratings/projects/ FDO tree mismatch (missing={missing}, extra={extra})")
 
 
+def _resolve_frozen_p0_bytes(
+    *,
+    site_dir: Path | None,
+    interop_root: Path,
+    hslug: str,
+    hid: str,
+    hrec: dict[str, Any],
+    h_rec_bytes: bytes,
+    promotion_manifest: dict[str, Any] | None,
+) -> tuple[bytes, bytes]:
+    """Return verbatim (frozen-p0-record.json, frozen-p0-fdo-header.json) bytes for promoted_p0_snapshot."""
+    site_res = site_dir.resolve() if site_dir is not None else None
+    interop_res = interop_root.resolve()
+    promo = (promotion_manifest or {}).get("promotions", {}).get(hslug) if isinstance(promotion_manifest, dict) else None
+
+    def _pick(fname: str, exp_sha: str | None) -> bytes | None:
+        cands: list[tuple[Path, str]] = []
+        if site_res is not None:
+            cands.append((site_res, f"projects/{hslug}/history/{hid}/frozen-p0-{fname}"))
+        cands.append((interop_res, f"ratings/projects/{hslug}/history/{hid}/frozen-p0-{fname}"))
+        if exp_sha is not None:
+            if site_res is not None:
+                cands.append((site_res, f"projects/{hslug}/{fname}"))
+            cands.append((interop_res, f"ratings/projects/{hslug}/{fname}"))
+        for root_d, rel_p in cands:
+            if (root_d / rel_p).exists():
+                raw = read_bytes_dirfd_from_root(root_d, rel_p)
+                if exp_sha is None or sha256_hex(raw) == exp_sha:
+                    return raw
+        return None
+
+    if isinstance(promo, dict):
+        exp_rec_sha = str(promo["old_record_json_sha256"])
+        exp_hdr_sha = str(promo["old_fdo_header_json_sha256"])
+        rec_b = _pick("record.json", exp_rec_sha)
+        hdr_b = _pick("fdo-header.json", exp_hdr_sha)
+        if rec_b is None:
+            raise PolicyError(f"[{hid}] Missing or tampered verbatim frozen-p0-record.json matching {exp_rec_sha}")
+        if hdr_b is None:
+            raise PolicyError(f"[{hid}] Missing or tampered verbatim frozen-p0-fdo-header.json matching {exp_hdr_sha}")
+        return rec_b, hdr_b
+
+    rec_b = _pick("record.json", None) or h_rec_bytes
+    hdr_b = _pick("fdo-header.json", None) or canonical_json_bytes_pretty(
+        build_fdo_header_dict(hrec, record_bytes=rec_b, output_depth="current")
+    )
+    return rec_b, hdr_b
+
+
 def _validate_archive_record_group(
     *,
     index_data: dict[str, Any],
@@ -1919,6 +2229,8 @@ def _validate_archive_record_group(
     inv: dict[str, Any] | None,
     drill: bool,
     verify_source_clones_dir: Path | None = None,
+    promotion_manifest: dict[str, Any] | None = None,
+    site_dir: Path | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -2022,6 +2334,25 @@ def _validate_archive_record_group(
             f"ratings/projects/{hslug}/history/{hid}/badge.svg",
         ):
             _check_ustar_path(p)
+        if astatus == "promoted_p0_snapshot":
+            if orig_phase != "p0_archive":
+                raise PolicyError(f"[{hid}] promoted_p0_snapshot requires original_release_phase=='p0_archive'")
+            sup_by = hmeta.get("superseded_by_record_id")
+            if not isinstance(sup_by, str) or not SAFE_FDO_COMPONENT_RE.fullmatch(sup_by):
+                raise PolicyError(f"[{hid}] promoted_p0_snapshot requires valid archive_meta.superseded_by_record_id")
+            cur_for_slug = current_by_slug.get(hslug) or {}
+            if cur_for_slug.get("id") != sup_by or cur_for_slug.get("supersedes_record_id") != hid:
+                raise PolicyError(
+                    f"[{hid}] promoted_p0_snapshot superseded_by_record_id={sup_by!r} does not match active record "
+                    f"id={cur_for_slug.get('id')!r} / supersedes_record_id={cur_for_slug.get('supersedes_record_id')!r}"
+                )
+            for p in (
+                f"projects/{hslug}/history/{hid}/frozen-p0-record.json",
+                f"projects/{hslug}/history/{hid}/frozen-p0-fdo-header.json",
+                f"ratings/projects/{hslug}/history/{hid}/frozen-p0-record.json",
+                f"ratings/projects/{hslug}/history/{hid}/frozen-p0-fdo-header.json",
+            ):
+                _check_ustar_path(p)
 
         h_canon_sha, _ = compute_record_canonical_digests(hrec)
         h_rec_canon = hrec.get("canonical_record_sha256")
@@ -2085,11 +2416,12 @@ def _validate_archive_record_group(
             if isinstance(c, dict) and c.get("slug")
         }
 
-    def _verify_ev(rec: dict[str, Any], *, is_history: bool) -> dict[str, Any]:
+    def _verify_ev(rec: dict[str, Any], *, is_history: bool, archive_status: str | None = None) -> dict[str, Any]:
         if rec.get("evidence_relpath") is not None:
             ev_rel_root = resolve_evidence_relpath(
                 rec,
                 is_history=is_history,
+                archive_status=archive_status,
                 default_evidence_dir_rel=default_ev_dir_rel,
             )
             ev_bytes = read_bytes_dirfd_from_root(repo_root, ev_rel_root)
@@ -2098,6 +2430,7 @@ def _validate_archive_record_group(
             ev_rel_root = resolve_evidence_relpath(
                 rec,
                 is_history=is_history,
+                archive_status=archive_status,
                 default_evidence_dir_rel=default_ev_dir_rel,
             )
             if (repo_root.resolve() / ev_rel_root).exists():
@@ -2106,7 +2439,7 @@ def _validate_archive_record_group(
             else:
                 slug_f = str(rec["slug"])
                 rid_f = str(rec["id"])
-                local_rel = f"history/{slug_f}/{rid_f}.json" if is_history else f"{slug_f}.json"
+                local_rel = f"history/{slug_f}/{rid_f}.json" if (is_history and archive_status != "promoted_p0_snapshot") else f"{slug_f}.json"
                 ev_bytes = read_bytes_dirfd_from_root(evidence_dir, local_rel)
                 ev_label = local_rel
         ev_sha = sha256_hex(ev_bytes)
@@ -2180,6 +2513,38 @@ def _validate_archive_record_group(
                 raise PolicyError(f"[{rec['id']}] effective_dimensions.{dkey} mismatch")
         if rec.get("computed_candidate_stars") != recomputed["computed_candidate_stars"]:
             raise PolicyError(f"[{rec['id']}] computed_candidate_stars mismatch")
+
+        # Cross-bind promoted active record against signed promotion_manifest (same single evidence file, hash, repo, commit, id, and 4/4 eligibility)
+        if not is_history and isinstance(promotion_manifest, dict):
+            promos_map = promotion_manifest.get("promotions") or {}
+            slug_cur = str(rec.get("slug") or "")
+            if slug_cur in promos_map:
+                p_ent = promos_map[slug_cur]
+                exp_canon_ev = canonical_phase33_evidence_relpath(slug_cur)
+                if ev_rel_root != exp_canon_ev or ev_rel_root != p_ent.get("container_evidence_path"):
+                    raise PolicyError(
+                        f"[{rec['id']}] Active evidence path {ev_rel_root!r} diverges from signed promotion_manifest canonical path {exp_canon_ev!r}"
+                    )
+                if ev_sha != p_ent.get("container_evidence_sha256"):
+                    raise PolicyError(
+                        f"[{rec['id']}] Active evidence SHA-256 {ev_sha} != signed promotion_manifest {p_ent.get('container_evidence_sha256')}"
+                    )
+                if slug_cur != "fzf" and raw_ev.get("evidence_schema_version") != "redcrag-container-evidence/2.0":
+                    raise PolicyError(
+                        f"[{rec['id']}] Promoted non-fzf active evidence requires evidence_schema_version=='redcrag-container-evidence/2.0'"
+                    )
+                if rec.get("repo") != p_ent.get("repo") or rec_sha != p_ent.get("pinned_commit_sha"):
+                    raise PolicyError(
+                        f"[{rec['id']}] Active record repo/commit_sha diverges from signed promotion_manifest entry"
+                    )
+                if rec.get("id") != p_ent.get("new_p1_id"):
+                    raise PolicyError(
+                        f"[{rec['id']}] Active record id != signed promotion_manifest new_p1_id {p_ent.get('new_p1_id')!r}"
+                    )
+                if not recomputed.get("all_dimensions_complete") or rec.get("official_stars") != recomputed.get("computed_candidate_stars"):
+                    raise PolicyError(
+                        f"[{rec['id']}] Promoted record fails 4/4 recomputed eligibility on canonical evidence {exp_canon_ev}"
+                    )
         evidence_hashes[ev_rel_root] = ev_sha
         return raw_ev
 
@@ -2223,7 +2588,7 @@ def _validate_archive_record_group(
         hmeta = item["archive_meta"]
         hslug = str(hrec["slug"])
         hid = str(hrec["id"])
-        raw_hev = _verify_ev(hrec, is_history=True)
+        raw_hev = _verify_ev(hrec, is_history=True, archive_status=hmeta.get("archive_status"))
         historical_evidence_by_id[hid] = raw_hev
 
         orig_phase = str(hmeta["original_release_phase"])
@@ -2362,6 +2727,22 @@ def _validate_archive_record_group(
             target_dict[f"{prefix}/record.json"] = h_rec_bytes
             target_dict[f"{prefix}/fdo-header.json"] = h_hdr_bytes
             target_dict[f"{prefix}/badge.svg"] = h_svg_b
+        if hmeta.get("archive_status") == "promoted_p0_snapshot":
+            frozen_rec_b, frozen_hdr_b = _resolve_frozen_p0_bytes(
+                site_dir=site_dir or (repo_root / "design" / "redcrag-brand-and-site"),
+                interop_root=interop_root,
+                hslug=hslug,
+                hid=hid,
+                hrec=hrec,
+                h_rec_bytes=h_rec_bytes,
+                promotion_manifest=promotion_manifest,
+            )
+            for target_dict, prefix in (
+                (site_files, f"projects/{hslug}/history/{hid}"),
+                (interop_files, f"ratings/projects/{hslug}/history/{hid}"),
+            ):
+                target_dict[f"{prefix}/frozen-p0-record.json"] = frozen_rec_b
+                target_dict[f"{prefix}/frozen-p0-fdo-header.json"] = frozen_hdr_b
         site_files[f"projects/{hslug}/history/{hid}/index.html"] = h_page_bytes
 
     return evidence_by_slug, historical_evidence_by_id, site_files, interop_files, evidence_hashes
@@ -2379,6 +2760,7 @@ def validate_and_sync(
     evidence_dir: Path | None = None,
     notary_pubkey_der: Path | None = None,
     live_monitoring_attestation: Path | None = None,
+    promotion_manifest: Path | None = None,
     review_receipt: Path | None = None,
     drill: bool = False,
     do_sync: bool = False,
@@ -2413,6 +2795,10 @@ def validate_and_sync(
         gdir = validate_monitoring_git_dir(monitoring_git_dir)
         if live_att is None:
             raise PolicyError("--live-monitoring-attestation required under p1_live_monitored")
+        rated_slugs_set = {
+            str(r["slug"]) for r in (index_data.get("records") or [])
+            if isinstance(r, dict) and r.get("rating_mode") == "rated" and r.get("slug")
+        }
         validate_live_monitoring_attestation(
             live_att,
             repo_root=repo_root,
@@ -2420,10 +2806,20 @@ def validate_and_sync(
             monitoring_git_dir=gdir,
             pub_der=pub_der,
             expected_pubkey_sha256=expected_pubkey_sha256,
+            inventory=inv,
+            promoted_slugs=rated_slugs_set if rated_slugs_set else None,
         )
     else:
         if expected_pubkey_sha256 != "none" or monitoring_git_dir != "none":
             raise PolicyError("p0_archive requires --expected-notary-pubkey-sha256 none --monitoring-git-dir none")
+
+    promo_manifest_obj, promo_manifest_rel, promo_manifest_sha = _resolve_and_verify_promotion_manifest(
+        repo_root,
+        release_phase=release_phase,
+        pub_der=pub_der,
+        expected_pubkey_sha256=expected_pubkey_sha256,
+        promotion_manifest_path=promotion_manifest,
+    )
 
     evidence_by_slug, hist_ev_by_id, expected_site_files, expected_interop_files, evidence_hashes = _validate_archive_record_group(
         index_data=index_data,
@@ -2438,13 +2834,20 @@ def validate_and_sync(
         inv=inv,
         drill=drill,
         verify_source_clones_dir=verify_source_clones_dir,
+        promotion_manifest=promo_manifest_obj,
+        site_dir=site_dir,
     )
-    verify_batch03_candidate_reconciliation(repo_root, index_data)
+    verify_batch03_candidate_reconciliation(
+        repo_root,
+        index_data,
+        promotion_manifest=promo_manifest_obj,
+    )
     verify_prework_frozen_archive_manifest(
         repo_root,
         index_data=index_data,
         expected_site_files=expected_site_files,
         expected_interop_files=expected_interop_files,
+        promotion_manifest=promo_manifest_obj,
     )
     records = index_data["records"]
     hist_list = index_data["historical_records"]
@@ -2558,6 +2961,11 @@ def validate_and_sync(
             on_disk_manifest,
             records,
             historical_records=hist_list,
+            release_phase=release_phase,
+            promotion_manifest=promo_manifest_obj,
+            promotion_manifest_rel=promo_manifest_rel,
+            live_att=live_att,
+            exclude_relpaths={rcpt_rel},
         )
         parse_and_verify_three_party_receipt(rcpt_txt, req_files)
 
@@ -2594,6 +3002,7 @@ def validate_and_sync(
             "evidence_bundles": evidence_hashes,
             "targets": on_disk_manifest["targets"],
             "live_monitoring_attestation": live_att,
+            **({"promotion_manifest_path": promo_manifest_rel, "promotion_manifest_sha256": promo_manifest_sha} if promo_manifest_rel and promo_manifest_sha else {}),
         }
 
         att_parent_fd = _open_dirfd_nofollow_ensure(
@@ -2707,6 +3116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--monitoring-git-dir", required=True)
     parser.add_argument("--notary-pubkey-der", type=Path, default=None)
     parser.add_argument("--live-monitoring-attestation", type=Path, default=None)
+    parser.add_argument("--promotion-manifest", type=Path, default=None)
     parser.add_argument("--review-receipt", type=Path, default=None)
     parser.add_argument("--drill", action="store_true")
     parser.add_argument("--sync", action="store_true")
@@ -2723,6 +3133,7 @@ def main(argv: list[str] | None = None) -> int:
         monitoring_git_dir=args.monitoring_git_dir,
         notary_pubkey_der=args.notary_pubkey_der,
         live_monitoring_attestation=args.live_monitoring_attestation,
+        promotion_manifest=args.promotion_manifest,
         review_receipt=args.review_receipt,
         drill=args.drill,
         do_sync=args.sync,

@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
+import binascii
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -25,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -59,11 +63,47 @@ INDETERMINACY_REASON_MAP = {
     "indeterminate_sandbox_gap": "NOT_TESTED",
     "indeterminate_post_exit_lifecycle": "NOT_TESTED",
     "unattributed_post_exit_wire_packet": "NOT_TESTED",
+    "incomplete_claim_vs_code_evidence": "NOT_TESTED",
 }
 
 BATCH_SCANNER_NAME = "batch_static_scanner.py"
 BATCH_SCANNER_RULE_VERSION = "redcrag-batch-static-scanner/1.0"
+EVIDENCE_SCHEMA_VERSION_V2 = "redcrag-container-evidence/2.0"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+
+SHELL_EXECUTABLE_PATHS = frozenset({
+    "/bin/sh",
+    "/bin/dash",
+    "/bin/bash",
+    "/bin/ash",
+    "/bin/zsh",
+    "/usr/bin/sh",
+    "/usr/bin/dash",
+    "/usr/bin/bash",
+    "/usr/bin/ash",
+    "/usr/bin/zsh",
+})
+
+READONLY_MOUNT_DEST_PREFIXES = (
+    "/src",
+    "/compiled-tests",
+    "/build_ro",
+    "/artifacts",
+    "/vendor",
+    "/wheels",
+    "/supervisor",
+    "/home/sandbox",
+    "/can",
+)
+
+# Exact frozen Batch-01 dynamic bundles predating redcrag-container-evidence/2.0
+_LEGACY_BATCH01_CLAIM_ALLOWLIST = frozenset({
+    ("junegunn/fzf", "ed173e71e44b2a5fa6264ecf232a153dee6994d0"),
+    ("simonw/llm", "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f"),
+    ("oil-oil/oil-ui", "82464b1ef8ff41808497642dba5342852ced70ae"),
+})
 
 LOCKFILE_BASENAMES = frozenset({
     "package-lock.json",
@@ -629,6 +669,54 @@ FROZEN_TEST_SUITE_CONTRACTS: dict[str, SuiteContract] = {
         allowed_skip_categories=frozenset(),
         discovery_argv=("python3", "-m", "unittest", "discover", "-s", "tests"),
         exec_argv_template=("python3", "-m", "unittest", "<exact_test_id>"),
+    ),
+    "BurntSushi/ripgrep": SuiteContract(
+        repo="BurntSushi/ripgrep",
+        suite_id="ripgrep_cargo_test_full",
+        runner_kind="cargo_test",
+        protocol_clause="redcrag-protocol/1.3 §2.1-D",
+        min_expected_executed=20,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only"}),
+        discovery_argv=("/compiled-tests/<bin_slug>", "--list", "--format", "terse"),
+        compile_argv_template=("cargo", "test", "--offline", "--locked", "--workspace", "--no-run", "--message-format=json"),
+        exec_argv_template=("/compiled-tests/<bin_slug>", "--format", "pretty"),
+    ),
+    "jqlang/jq": SuiteContract(
+        repo="jqlang/jq",
+        suite_id="jq_make_check_full",
+        runner_kind="c_make_check",
+        protocol_clause="redcrag-protocol/1.3 §2.1-E",
+        min_expected_executed=5,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only"}),
+        discovery_argv=("make", "-s", "print-TESTS"),
+        compile_argv_template=(
+            "sh",
+            "-c",
+            "autoreconf -fi && ./configure --disable-maintainer-mode --disable-docs --disable-valgrind --disable-shared --with-oniguruma=yes && make -j4",
+        ),
+        exec_argv_template=("make", "check", "VERBOSE=1"),
+    ),
+    "sharkdp/fd": SuiteContract(
+        repo="sharkdp/fd",
+        suite_id="fd_cargo_test_full",
+        runner_kind="cargo_test",
+        protocol_clause="redcrag-protocol/1.3 §2.1-D",
+        min_expected_executed=20,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only"}),
+        discovery_argv=("/compiled-tests/<bin_slug>", "--list", "--format", "terse"),
+        compile_argv_template=("cargo", "test", "--offline", "--locked", "--no-run", "--message-format=json"),
+        exec_argv_template=("/compiled-tests/<bin_slug>", "--format", "pretty"),
+    ),
+    "astral-sh/uv": SuiteContract(
+        repo="astral-sh/uv",
+        suite_id="uv_cargo_test_full",
+        runner_kind="cargo_test",
+        protocol_clause="redcrag-protocol/1.3 §2.1-D",
+        min_expected_executed=20,
+        allowed_skip_categories=frozenset({"platform_or_tty_guarded_only"}),
+        discovery_argv=("/compiled-tests/<bin_slug>", "--list", "--format", "terse"),
+        compile_argv_template=("cargo", "test", "--offline", "--locked", "--workspace", "--no-run", "--message-format=json"),
+        exec_argv_template=("/compiled-tests/<bin_slug>", "--format", "pretty"),
     ),
 }
 
@@ -1479,6 +1567,324 @@ def scan_go_test_sources(repo_root: Path) -> dict[str, Any]:
     return out
 
 
+_RUST_PLATFORM_GUARD_RE = re.compile(
+    r"\b(?:windows|unix|macos|linux|freebsd|openbsd|netbsd|android|ios|wasm|miri|target_os|target_arch|target_env|target_family|feature)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_rust_comments_and_strings(text: str) -> str:
+    """Blank out Rust comments (including nested /* */) and string/char literals while preserving line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        # Line comment
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        # Nested block comment
+        if ch == "/" and nxt == "*":
+            depth = 1
+            out.append("  ")
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+            continue
+        # Raw string literal: r"..." or r#"..."# (optionally preceded by b)
+        if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            j = i + 1
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                hashes = j - (i + 1)
+                out.append(" " * (j - i + 1))
+                i = j + 1
+                close_seq = '"' + ("#" * hashes)
+                while i < n:
+                    if text.startswith(close_seq, i):
+                        out.append(" " * len(close_seq))
+                        i += len(close_seq)
+                        break
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+                continue
+        # Standard string literal
+        if ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    out.append(" ")
+                    i += 1
+                    if i < n:
+                        out.append("\n" if text[i] == "\n" else " ")
+                        i += 1
+                    continue
+                if c == '"':
+                    out.append(" ")
+                    i += 1
+                    break
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+            continue
+        # Char literal (distinguished from Rust lifetime like 'static or 'a)
+        if ch == "'":
+            m_chr = re.match(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'", text[i : i + 16])
+            if m_chr:
+                out.append(" " * len(m_chr.group(0)))
+                i += len(m_chr.group(0))
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def scan_rust_test_sources(repo_root: Path) -> dict[str, Any]:
+    """Static Rust test anti-tamper & #[ignore] skip scanner (rust_source_scanner/1.0)."""
+    test_files: list[str] = []
+    fabrication_findings: list[dict[str, Any]] = []
+    skip_inventory: list[dict[str, Any]] = []
+
+    ignored_dirs = {".git", "target", "vendor", "node_modules"}
+    harness_false_files: set[str] = set()
+
+    for toml_path in sorted(repo_root.rglob("Cargo.toml")):
+        if any(p in ignored_dirs for p in toml_path.relative_to(repo_root).parts):
+            continue
+        toml_rel_dir = toml_path.parent.relative_to(repo_root).as_posix()
+        txt = toml_path.read_text(encoding="utf-8", errors="replace")
+        # Detect [[test]] blocks with harness = false
+        for blk in re.split(r"(?m)^(?=\[\[)", txt):
+            if not blk.lstrip().startswith("[[test]]"):
+                continue
+            if re.search(r"^\s*harness\s*=\s*false\b", blk, re.M):
+                m_path = re.search(r'^\s*path\s*=\s*"([^"]+)"', blk, re.M)
+                m_name = re.search(r'^\s*name\s*=\s*"([^"]+)"', blk, re.M)
+                rel_rs = m_path.group(1) if m_path else (f"tests/{m_name.group(1)}.rs" if m_name else "")
+                if rel_rs:
+                    full_rel = _norm_rel(f"{toml_rel_dir}/{rel_rs}" if toml_rel_dir != "." else rel_rs)
+                    harness_false_files.add(full_rel)
+
+    for rs_path in sorted(repo_root.rglob("*.rs")):
+        rel_parts = rs_path.relative_to(repo_root).parts
+        if any(p in ignored_dirs for p in rel_parts):
+            continue
+        rel = _norm_rel(rs_path.relative_to(repo_root).as_posix())
+        raw = rs_path.read_text(encoding="utf-8", errors="replace")
+        stripped = _strip_rust_comments_and_strings(raw)
+        lines = stripped.split("\n")
+        raw_lines = raw.split("\n")
+
+        is_in_tests_dir = any(p in {"tests", "test"} for p in rel_parts[:-1]) or rel.endswith("_test.rs")
+        has_test_attr = bool(re.search(r"#\[(?:[a-zA-Z0-9_]+::)*test\b|#\[cfg\(test\)\]", stripped))
+        if is_in_tests_dir or has_test_attr or rel in harness_false_files:
+            test_files.append(rel)
+
+        # Track #[cfg(test)] / #[test] brace scope depth to detect process::exit(0) inside test code
+        in_test_scope_depth: int | None = None
+        pending_test_block = False
+        brace_depth = 0
+        for idx, ln in enumerate(lines, 1):
+            s = ln.strip()
+            if re.search(r"#\[cfg\(test\)\]|#\[(?:[a-zA-Z0-9_]+::)*test\b", s):
+                pending_test_block = True
+
+            # Scan #[ignore] and #[cfg_attr(..., ignore)]
+            if re.search(r"#\[\s*ignore(?:\s*=|\s*\])", s):
+                fn_name = ""
+                for look in range(idx, min(len(lines), idx + 12)):
+                    m_fn = re.search(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\()", lines[look])
+                    if m_fn:
+                        fn_name = m_fn.group(1)
+                        break
+                skip_inventory.append({
+                    "file": rel,
+                    "func": fn_name or f"line_{idx}",
+                    "line": idx,
+                    "category": "unconditional",
+                })
+            else:
+                m_ca = re.search(r"#\[\s*cfg_attr\s*\(([^]]*?),\s*ignore(?:\s*=|\s*\))", raw_lines[idx - 1])
+                if m_ca and re.search(r"#\[\s*cfg_attr\s*\(", s):
+                    cond_expr = m_ca.group(1).strip()
+                    fn_name = ""
+                    for look in range(idx, min(len(lines), idx + 12)):
+                        m_fn = re.search(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\()", lines[look])
+                        if m_fn:
+                            fn_name = m_fn.group(1)
+                            break
+                    cat = "platform_or_tty_guarded_only" if _RUST_PLATFORM_GUARD_RE.search(cond_expr) else "unconditional"
+                    entry: dict[str, Any] = {
+                        "file": rel,
+                        "func": fn_name or f"line_{idx}",
+                        "line": idx,
+                        "category": cat,
+                    }
+                    if cat == "platform_or_tty_guarded_only":
+                        entry["guard_expr"] = cond_expr
+                    skip_inventory.append(entry)
+
+            # Anti-tamper check: process::exit(0) inside test code or harness=false custom harness
+            in_test_ctx = is_in_tests_dir or (rel in harness_false_files) or (in_test_scope_depth is not None)
+            if in_test_ctx and re.search(r"\b(?:std::)?process::exit\s*\(\s*0\s*\)", s):
+                fabrication_findings.append({
+                    "file": rel,
+                    "line": idx,
+                    "kind": "rust_custom_harness_exit_0" if rel in harness_false_files else "rust_test_hardcoded_exit_0",
+                    "detail": raw_lines[idx - 1].strip()[:120],
+                })
+
+            opens = ln.count("{")
+            closes = ln.count("}")
+            if pending_test_block and opens > 0:
+                if in_test_scope_depth is None:
+                    in_test_scope_depth = brace_depth
+                pending_test_block = False
+            brace_depth += opens - closes
+            if in_test_scope_depth is not None and brace_depth <= in_test_scope_depth:
+                in_test_scope_depth = None
+
+    return {
+        "ast_scanner": "rust_source_scanner/1.0",
+        "clean": len(fabrication_findings) == 0,
+        "test_files": sorted(set(test_files)),
+        "fabrication_findings": fabrication_findings,
+        "skip_inventory": skip_inventory,
+    }
+
+
+def scan_c_make_test_sources(repo_root: Path) -> dict[str, Any]:
+    """Static C/Automake test anti-tamper & skip scanner (c_make_source_scanner/1.0)."""
+    test_files: list[str] = []
+    fabrication_findings: list[dict[str, Any]] = []
+    skip_inventory: list[dict[str, Any]] = []
+
+    makefile_am = repo_root / "Makefile.am"
+    if makefile_am.exists():
+        test_files.append("Makefile.am")
+        lines = makefile_am.read_text(encoding="utf-8", errors="replace").splitlines()
+        active_if: str | None = None
+        for idx, raw_ln in enumerate(lines, 1):
+            s = raw_ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            if re.match(r"^XFAIL_TESTS\s*[+?:]?=\s*\S+", s):
+                fabrication_findings.append({
+                    "file": "Makefile.am",
+                    "line": idx,
+                    "kind": "makefile_xfail_tests_masking",
+                    "detail": s[:120],
+                })
+            elif re.match(r"^check-TESTS\s*:", s):
+                next_body = lines[idx].strip() if idx < len(lines) else ""
+                if next_body in {"true", ":", "@true", "@:"}:
+                    fabrication_findings.append({
+                        "file": "Makefile.am",
+                        "line": idx,
+                        "kind": "makefile_noop_check_tests",
+                        "detail": f"{s} / {next_body}",
+                    })
+            elif re.match(r"^TESTS\s*=\s*$", s):
+                fabrication_findings.append({
+                    "file": "Makefile.am",
+                    "line": idx,
+                    "kind": "makefile_empty_tests_override",
+                    "detail": s,
+                })
+            m_if = re.match(r"^if\s+(.+)$", s)
+            if m_if:
+                active_if = m_if.group(1).strip()
+            elif s.startswith("endif"):
+                active_if = None
+            elif active_if and re.match(r"^TESTS\s*\+=\s*(.+)$", s):
+                suites = re.match(r"^TESTS\s*\+=\s*(.+)$", s).group(1).split()
+                for st_name in suites:
+                    skip_inventory.append({
+                        "file": "Makefile.am",
+                        "suite": st_name,
+                        "line": idx,
+                        "category": "platform_or_tty_guarded_only",
+                        "guard_expr": active_if,
+                    })
+
+    tests_dir = repo_root / "tests"
+    if tests_dir.is_dir():
+        for p in sorted(tests_dir.iterdir()):
+            if not p.is_file():
+                continue
+            rel = _norm_rel(p.relative_to(repo_root).as_posix())
+            try:
+                raw_bytes = p.read_bytes()
+                if b"\x00" in raw_bytes:
+                    continue
+                txt = raw_bytes.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            test_files.append(rel)
+            lines = txt.splitlines()
+            if not (lines and lines[0].startswith("#!") and p.name != "setup"):
+                continue
+            saw_exec_cmd = False
+            for idx, ln in enumerate(lines, 1):
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                # Check if --run-tests or test driver invocation is masked with `|| true` / `|| exit 0`
+                if "--run-tests" in s and re.search(r"\|\|\s*(?:true|exit\s+0)\b", s):
+                    fabrication_findings.append({
+                        "file": rel,
+                        "line": idx,
+                        "kind": "c_test_runner_failure_masked",
+                        "detail": s[:120],
+                    })
+                # Early unconditional `exit 0` before any test execution command runs
+                if re.fullmatch(r"exit\s+0\b", s) and not saw_exec_cmd:
+                    fabrication_findings.append({
+                        "file": rel,
+                        "line": idx,
+                        "kind": "c_test_early_exit_0",
+                        "detail": s,
+                    })
+                if re.search(r"\bexit\s+77\b", s):
+                    # Automake SKIP exit code 77
+                    guarded = any(
+                        re.search(r"\b(?:if|elif|case|uname|command\s+-v|which)\b|\[", lines[k])
+                        for k in range(max(0, idx - 5), idx)
+                    )
+                    skip_inventory.append({
+                        "file": rel,
+                        "suite": rel,
+                        "line": idx,
+                        "category": "platform_or_tty_guarded_only" if guarded else "unconditional",
+                    })
+                if any(tok in s for tok in ("$JQ", "${JQ}", "--run-tests", "$VALGRIND", "jq-f-test")):
+                    saw_exec_cmd = True
+
+    return {
+        "ast_scanner": "c_make_source_scanner/1.0",
+        "clean": len(fabrication_findings) == 0,
+        "test_files": sorted(set(test_files)),
+        "fabrication_findings": fabrication_findings,
+        "skip_inventory": skip_inventory,
+    }
+
+
 def verify_go_5_predicate_ptrace(
     case_id: str,
     observer_summary: dict[str, Any],
@@ -1517,6 +1923,358 @@ def verify_go_5_predicate_ptrace(
     return True, "ok"
 
 
+def verify_run_isolation_config(run_key: str, run_rec: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Verify verifiable Docker isolation metadata stored in compact_run_record (v2.0 evidence)."""
+    errors: list[str] = []
+    if not isinstance(run_rec, dict):
+        return False, [f"{run_key}: run record must be dict"]
+    net_mode = run_rec.get("network_mode")
+    if not isinstance(net_mode, str) or not net_mode:
+        errors.append(f"{run_key}: missing network_mode")
+    elif net_mode == "none":
+        pass
+    elif net_mode.startswith("internal:") and len(net_mode) > len("internal:"):
+        if run_rec.get("network_internal") is not True:
+            errors.append(f"{run_key}: internal network_mode requires network_internal=True")
+    else:
+        errors.append(f"{run_key}: disallowed network_mode={net_mode!r}")
+
+    if run_rec.get("read_only_rootfs") is not True:
+        errors.append(f"{run_key}: read_only_rootfs must be True")
+    if run_rec.get("user") != "10001:10001":
+        errors.append(f"{run_key}: user must be '10001:10001', got {run_rec.get('user')!r}")
+    cap_drop = run_rec.get("cap_drop")
+    if not isinstance(cap_drop, list) or "ALL" not in cap_drop:
+        errors.append(f"{run_key}: cap_drop must include 'ALL'")
+    sec_opt = run_rec.get("security_opt")
+    if not isinstance(sec_opt, list) or "no-new-privileges:true" not in sec_opt:
+        errors.append(f"{run_key}: security_opt must include 'no-new-privileges:true'")
+    img = run_rec.get("image")
+    img_dig = run_rec.get("image_digest")
+    if not isinstance(img, str) or not img.strip():
+        errors.append(f"{run_key}: missing image")
+    if not isinstance(img_dig, str) or not SHA256_DIGEST_RE.fullmatch(img_dig):
+        errors.append(f"{run_key}: invalid image_digest={img_dig!r}")
+
+    mounts = run_rec.get("mounts")
+    if not isinstance(mounts, list) or len(mounts) == 0:
+        errors.append(f"{run_key}: mounts must be a non-empty list")
+    else:
+        for m in mounts:
+            if not isinstance(m, str):
+                errors.append(f"{run_key}: mount entry must be string")
+                continue
+            parts = m.rsplit(":", 2)
+            if len(parts) != 3:
+                errors.append(f"{run_key}: malformed mount {m!r}")
+                continue
+            _, dst, mode = parts
+            if any(dst == pref or dst.startswith(pref + "/") for pref in READONLY_MOUNT_DEST_PREFIXES):
+                if mode != "ro":
+                    errors.append(f"{run_key}: mount {m!r} must be read-only (:ro)")
+    tmpfs = run_rec.get("tmpfs_mounts")
+    if not isinstance(tmpfs, list):
+        errors.append(f"{run_key}: tmpfs_mounts must be a list")
+    return len(errors) == 0, errors
+
+
+def verify_preflight_receipt(evidence: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Verify top-level preflight_receipt bound into v2.0 container evidence."""
+    errors: list[str] = []
+    pr = evidence.get("preflight_receipt")
+    if not isinstance(pr, dict):
+        return False, ["missing preflight_receipt"]
+    if not isinstance(pr.get("colima_profile"), str) or not pr["colima_profile"].strip():
+        errors.append("preflight_receipt.colima_profile missing")
+    if not isinstance(pr.get("docker_version"), str) or not pr["docker_version"].strip():
+        errors.append("preflight_receipt.docker_version missing")
+    audited_at = pr.get("audited_at_utc")
+    if not isinstance(audited_at, str) or not ISO_UTC_RE.fullmatch(audited_at):
+        errors.append(f"preflight_receipt.audited_at_utc invalid: {audited_at!r}")
+    if pr.get("pinned_repo") != evidence.get("repo"):
+        errors.append("preflight_receipt.pinned_repo != evidence['repo']")
+    if pr.get("pinned_commit_sha") != evidence.get("sha"):
+        errors.append("preflight_receipt.pinned_commit_sha != evidence['sha']")
+    rt_sha = pr.get("repo_tree_sha256")
+    if not isinstance(rt_sha, str) or not HEX64_RE.fullmatch(rt_sha) or rt_sha != evidence.get("repo_tree_sha256"):
+        errors.append("preflight_receipt.repo_tree_sha256 mismatch or invalid")
+
+    checks = pr.get("preflight_checks")
+    if not isinstance(checks, dict):
+        errors.append("preflight_receipt.preflight_checks missing")
+        return False, errors
+    for bk in ("offline_dns_egress_blocked_ok", "sinkhole_internal_network_ok", "ptrace_ok", "inotify_ok", "tmpfs_noexec_readback_ok"):
+        if checks.get(bk) is not True:
+            errors.append(f"preflight_checks.{bk} is not True")
+    if checks.get("eacces_sidecar_errno") != "EACCES":
+        errors.append(f"preflight_checks.eacces_sidecar_errno={checks.get('eacces_sidecar_errno')!r} != 'EACCES'")
+    iso_ok, iso_errs = verify_observer_volume_isolation_record(checks.get("observer_isolation", {}))
+    if not iso_ok:
+        errors.append(f"preflight_checks.observer_isolation invalid: {iso_errs}")
+    img_digs = checks.get("image_digests")
+    if not isinstance(img_digs, dict) or len(img_digs) == 0:
+        errors.append("preflight_checks.image_digests missing or empty")
+    else:
+        for iname, idig in img_digs.items():
+            if not isinstance(iname, str) or not iname or not isinstance(idig, str) or not SHA256_DIGEST_RE.fullmatch(idig):
+                errors.append(f"preflight_checks.image_digests[{iname!r}] invalid digest {idig!r}")
+    return len(errors) == 0, errors
+
+
+def _is_valid_claim_ref(ref: Any, label: str) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(ref, dict):
+        return [f"{label} must be dict"]
+    fpath = ref.get("file")
+    line = ref.get("line")
+    excerpt = ref.get("excerpt")
+    if not isinstance(fpath, str) or not fpath.strip() or fpath.startswith("/") or ".." in fpath.replace("\\", "/").split("/"):
+        errs.append(f"{label}.file invalid: {fpath!r}")
+    if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+        errs.append(f"{label}.line must be positive int, got {line!r}")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        errs.append(f"{label}.excerpt missing or empty")
+    return errs
+
+
+def canonical_probe_json_bytes(records: list[dict[str, Any]]) -> bytes:
+    """Deterministic UTF-8 canonical JSON encoding for out-of-process claim probe readback hashing."""
+    return json.dumps(records, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def verify_claim_vs_code_evidence(
+    c02: dict[str, Any],
+    runs: dict[str, Any],
+    *,
+    require_claim_probe_run: bool = False,
+) -> tuple[bool, dict[str, int], list[str]]:
+    """Fail-Closed verifier for per-claim Claim vs Code evidence (`verified_claims` + raw observer readback)."""
+    errors: list[str] = []
+    claims = c02.get("verified_claims")
+    if not isinstance(claims, list) or len(claims) < 3:
+        return False, {}, ["claim_vs_code.verified_claims must be a list of >= 3 verifiable claims"]
+
+    seen_ids: set[str] = set()
+    tallies = {"VERIFIED": 0, "CONTRADICTED": 0, "UNDISCLOSED_MATERIAL": 0, "SECONDARY_DOC_ONLY": 0}
+    for idx, cl in enumerate(claims):
+        prefix = f"verified_claims[{idx}]"
+        if not isinstance(cl, dict):
+            errors.append(f"{prefix} must be dict")
+            continue
+        cid = cl.get("claim_id")
+        if not isinstance(cid, str) or not cid.strip():
+            errors.append(f"{prefix}.claim_id missing")
+        elif cid in seen_ids:
+            errors.append(f"{prefix}.claim_id duplicate: {cid!r}")
+        else:
+            seen_ids.add(cid)
+        ctext = cl.get("claim_text")
+        if not isinstance(ctext, str) or not ctext.strip():
+            errors.append(f"{prefix}.claim_text missing")
+        errors.extend(_is_valid_claim_ref(cl.get("doc_ref"), f"{prefix}.doc_ref"))
+        errors.extend(_is_valid_claim_ref(cl.get("source_ref"), f"{prefix}.source_ref"))
+
+        rp = cl.get("runtime_probe")
+        if not isinstance(rp, dict):
+            errors.append(f"{prefix}.runtime_probe must be dict")
+        else:
+            cmd = rp.get("command")
+            cmd_ok = (isinstance(cmd, str) and bool(cmd.strip())) or (
+                isinstance(cmd, list) and len(cmd) > 0 and all(isinstance(x, str) and x for x in cmd)
+            )
+            if not cmd_ok:
+                errors.append(f"{prefix}.runtime_probe.command missing")
+            rc = rp.get("exit_code")
+            if isinstance(rc, bool) or not isinstance(rc, int):
+                errors.append(f"{prefix}.runtime_probe.exit_code must be int")
+            out_ex = rp.get("stdout_excerpt")
+            if not isinstance(out_ex, str) or not out_ex.strip():
+                errors.append(f"{prefix}.runtime_probe.stdout_excerpt missing")
+            exp_m = rp.get("expected_match")
+            if not isinstance(exp_m, str) or not exp_m.strip():
+                errors.append(f"{prefix}.runtime_probe.expected_match missing")
+            passed = rp.get("passed")
+            if not isinstance(passed, bool):
+                errors.append(f"{prefix}.runtime_probe.passed must be bool")
+
+        verdict = cl.get("verdict")
+        if verdict not in tallies:
+            errors.append(f"{prefix}.verdict invalid: {verdict!r}")
+            continue
+        tallies[verdict] += 1
+        if isinstance(rp, dict):
+            rc = rp.get("exit_code")
+            passed = rp.get("passed")
+            if verdict == "VERIFIED" and (rc != 0 or passed is not True):
+                errors.append(f"{prefix}: VERIFIED claim requires runtime_probe exit_code==0 and passed==True")
+            if passed is True:
+                out_ex_s = str(rp.get("stdout_excerpt") or "")
+                exp_m_s = str(rp.get("expected_match") or "")
+                if exp_m_s and exp_m_s not in out_ex_s:
+                    errors.append(f"{prefix}: runtime_probe.expected_match {exp_m_s!r} not found in stdout_excerpt")
+            if passed is False and verdict == "VERIFIED":
+                errors.append(f"{prefix}: failed runtime_probe cannot have VERIFIED verdict")
+
+    # Strict count reconciliation against summary fields
+    count_checks = [
+        ("direct_claim_contradictions", tallies["CONTRADICTED"]),
+        ("undisclosed_material_behaviors", tallies["UNDISCLOSED_MATERIAL"]),
+        ("secondary_doc_only_disclosures", tallies["SECONDARY_DOC_ONLY"]),
+    ]
+    for field_name, exp_val in count_checks:
+        got_val = c02.get(field_name)
+        if isinstance(got_val, bool) or not isinstance(got_val, int) or got_val != exp_val:
+            errors.append(f"claim_vs_code.{field_name}={got_val!r} != tallied {exp_val}")
+    if "verified_claim_count" in c02:
+        got_vc = c02.get("verified_claim_count")
+        if isinstance(got_vc, bool) or not isinstance(got_vc, int) or got_vc != tallies["VERIFIED"]:
+            errors.append(f"claim_vs_code.verified_claim_count={got_vc!r} != tallied {tallies['VERIFIED']}")
+
+    if require_claim_probe_run or ("d2_claim_probe" in runs):
+        probe_run = runs.get("d2_claim_probe")
+        if not isinstance(probe_run, dict):
+            errors.append("missing runs.d2_claim_probe for claim_vs_code runtime verification")
+        else:
+            iso_ok, iso_rs = verify_observer_volume_isolation_record(probe_run.get("observer_volume_isolation", {}))
+            if not iso_ok:
+                errors.append(f"d2_claim_probe observer_volume_isolation failed: {iso_rs}")
+            if not probe_run.get("inotify_healthy", False):
+                errors.append("d2_claim_probe inotify unhealthy")
+            if probe_run.get("main_exit_code") != 0:
+                errors.append(f"d2_claim_probe main_exit_code={probe_run.get('main_exit_code')!r} != 0")
+            if (
+                not probe_run.get("ptrace_attached_before_target", False)
+                or int(probe_run.get("ptrace_errors", -1)) != 0
+                or int(probe_run.get("ptrace_dropped_events", -1)) != 0
+            ):
+                errors.append("d2_claim_probe ptrace health failed")
+
+    # Cryptographic & per-claim binding to raw out-of-process UID-10002 pid_observer probe readback
+    if require_claim_probe_run or ("observer_probe_readback" in c02):
+        opr = c02.get("observer_probe_readback")
+        if not isinstance(opr, dict):
+            errors.append("missing claim_vs_code.observer_probe_readback")
+        else:
+            tar_sha = str(opr.get("observer_readback_tar_sha256") or "")
+            tar_b64 = opr.get("observer_readback_tar_b64")
+            raw_sha = str(opr.get("raw_probe_json_sha256") or "")
+            raw_recs = opr.get("raw_probe_records")
+            if not HEX64_RE.fullmatch(tar_sha):
+                errors.append(f"observer_probe_readback.observer_readback_tar_sha256 invalid: {tar_sha!r}")
+            if not HEX64_RE.fullmatch(raw_sha):
+                errors.append(f"observer_probe_readback.raw_probe_json_sha256 invalid: {raw_sha!r}")
+            tar_member_bytes: bytes | None = None
+            if not isinstance(tar_b64, str) or not tar_b64.strip():
+                errors.append("observer_probe_readback.observer_readback_tar_b64 missing or empty")
+            else:
+                try:
+                    raw_tar_bytes = base64.b64decode(tar_b64, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    errors.append(f"observer_probe_readback.observer_readback_tar_b64 invalid base64: {exc}")
+                    raw_tar_bytes = None
+                if raw_tar_bytes is not None:
+                    recomp_tar_sha = hashlib.sha256(raw_tar_bytes).hexdigest()
+                    if HEX64_RE.fullmatch(tar_sha) and recomp_tar_sha != tar_sha:
+                        errors.append(
+                            f"observer_probe_readback.observer_readback_tar_sha256 mismatch: expected {tar_sha}, recomputed {recomp_tar_sha}"
+                        )
+                    try:
+                        with tarfile.open(fileobj=io.BytesIO(raw_tar_bytes), mode="r:") as tf:
+                            members = tf.getmembers()
+                            if len(members) != 1:
+                                errors.append(f"observer_readback_tar must contain exactly 1 member, got {len(members)}")
+                            else:
+                                mem = members[0]
+                                if not mem.isfile():
+                                    errors.append(f"observer_readback_tar member {mem.name!r} must be a regular file")
+                                elif mem.name not in {"claim_probes.json", "./claim_probes.json"}:
+                                    errors.append(f"observer_readback_tar unexpected member name {mem.name!r}")
+                                else:
+                                    ef = tf.extractfile(mem)
+                                    if ef is None:
+                                        errors.append("observer_readback_tar failed to extract claim_probes.json")
+                                    else:
+                                        tar_member_bytes = ef.read()
+                                        mem_sha = hashlib.sha256(tar_member_bytes).hexdigest()
+                                        if HEX64_RE.fullmatch(raw_sha) and mem_sha != raw_sha:
+                                            errors.append(
+                                                f"observer_readback_tar claim_probes.json sha256 mismatch: expected {raw_sha}, got {mem_sha}"
+                                            )
+                    except (tarfile.TarError, EOFError, OSError) as exc:
+                        errors.append(f"observer_readback_tar unreadable uncompressed tar: {exc}")
+            if not isinstance(raw_recs, list) or len(raw_recs) == 0:
+                errors.append("observer_probe_readback.raw_probe_records must be a non-empty list")
+            else:
+                canon_bytes = canonical_probe_json_bytes(raw_recs)
+                recomp_sha = hashlib.sha256(canon_bytes).hexdigest()
+                if HEX64_RE.fullmatch(raw_sha) and recomp_sha != raw_sha:
+                    errors.append(
+                        f"observer_probe_readback.raw_probe_json_sha256 mismatch: expected {raw_sha}, recomputed {recomp_sha}"
+                    )
+                if tar_member_bytes is not None and tar_member_bytes != canon_bytes:
+                    errors.append("observer_readback_tar claim_probes.json bytes != canonical raw_probe_records bytes")
+                raw_by_id: dict[str, dict[str, Any]] = {}
+                for ridx, rr in enumerate(raw_recs):
+                    if not isinstance(rr, dict):
+                        errors.append(f"raw_probe_records[{ridx}] must be dict")
+                        continue
+                    rcid = rr.get("claim_id")
+                    if not isinstance(rcid, str) or not rcid.strip():
+                        errors.append(f"raw_probe_records[{ridx}].claim_id missing")
+                        continue
+                    if rcid in raw_by_id:
+                        errors.append(f"raw_probe_records duplicate claim_id: {rcid!r}")
+                        continue
+                    if not isinstance(rr.get("command"), str) or not rr["command"].strip():
+                        errors.append(f"raw_probe_records[{rcid}].command missing")
+                    r_rc = rr.get("exit_code")
+                    if isinstance(r_rc, bool) or not isinstance(r_rc, int):
+                        errors.append(f"raw_probe_records[{rcid}].exit_code must be int")
+                    if not isinstance(rr.get("stdout"), str) or not isinstance(rr.get("stderr"), str):
+                        errors.append(f"raw_probe_records[{rcid}] stdout/stderr must be strings")
+                    raw_by_id[rcid] = rr
+
+                if set(raw_by_id.keys()) != seen_ids:
+                    errors.append(
+                        f"observer_probe_readback claim_ids {sorted(raw_by_id.keys())} != verified_claims {sorted(seen_ids)}"
+                    )
+                for cl in claims:
+                    if not isinstance(cl, dict):
+                        continue
+                    cid = cl.get("claim_id")
+                    rp = cl.get("runtime_probe")
+                    raw = raw_by_id.get(cid) if isinstance(cid, str) else None
+                    if not isinstance(rp, dict) or not isinstance(raw, dict):
+                        continue
+                    if rp.get("command") != raw.get("command"):
+                        errors.append(f"{cid}: runtime_probe.command != raw_probe_records.command")
+                    if rp.get("exit_code") != raw.get("exit_code"):
+                        errors.append(f"{cid}: runtime_probe.exit_code != raw_probe_records.exit_code")
+                    raw_stdout = str(raw.get("stdout") or "")
+                    out_ex = str(rp.get("stdout_excerpt") or "")
+                    if not out_ex or out_ex not in raw_stdout:
+                        errors.append(f"{cid}: runtime_probe.stdout_excerpt is not a verbatim substring of raw stdout")
+                    exp_m = str(rp.get("expected_match") or "")
+                    forb_m = rp.get("forbidden_match")
+                    if forb_m is not None and not isinstance(forb_m, str):
+                        errors.append(f"{cid}: runtime_probe.forbidden_match must be str or None")
+                        continue
+                    recomp_passed = (
+                        raw.get("exit_code") == 0
+                        and bool(exp_m)
+                        and (exp_m in raw_stdout)
+                        and (not forb_m or forb_m not in raw_stdout)
+                    )
+                    if rp.get("passed") is not recomp_passed:
+                        errors.append(
+                            f"{cid}: runtime_probe.passed={rp.get('passed')!r} contradicts raw stdout evaluation ({recomp_passed!r})"
+                        )
+                    if not recomp_passed and cl.get("verdict") == "VERIFIED":
+                        errors.append(f"{cid}: VERIFIED verdict contradicted by raw probe readback")
+
+    return len(errors) == 0, tallies, errors
+
+
 def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: bool = True) -> dict[str, Any]:
     """
     Strict validator recomputation for Dimension 01 (Ship Truth) per r36 §2.3.
@@ -1540,10 +2298,12 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
     if d2_test.get("runner_kind") != contract.runner_kind or d2_test.get("suite_id") != contract.suite_id:
         return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "suite contract mismatch"}
 
-    # Check observer_volume_isolation across discovery, (compile if go), exec
+    # Check observer_volume_isolation across discovery, (compile if compiled), (canaries if rust/c), exec
     required_runs = ["d2_test_discovery", "d2_test_exec"]
-    if contract.runner_kind == "go_test_json":
+    if contract.runner_kind in {"go_test_json", "cargo_test", "c_make_check"}:
         required_runs.append("d2_test_compile")
+    if contract.runner_kind in {"cargo_test", "c_make_check"}:
+        required_runs.extend(["d2_canary_pos", "d2_canary_neg"])
     runs = evidence.get("runs", {})
     for rk in required_runs:
         r = runs.get(rk)
@@ -1553,29 +2313,45 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
         if not iso_ok:
             return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"{rk}: {iso_reasons}"}
 
-    # AST scan + canaries
-    if contract.runner_kind == "go_test_json" and static_obs.get("ast_scanner") != "go/parser":
-        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing go/parser ast_scanner proof"}
+    # AST / source anti-tamper scanner proof + canaries
+    expected_scanner_by_kind = {
+        "go_test_json": "go/parser",
+        "cargo_test": "rust_source_scanner/1.0",
+        "c_make_check": "c_make_source_scanner/1.0",
+    }
+    req_scanner = expected_scanner_by_kind.get(contract.runner_kind)
+    if req_scanner and static_obs.get("ast_scanner") != req_scanner:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"missing {req_scanner} ast_scanner proof"}
     if not d2_test.get("ast_scan_clean", False):
         return {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None, "note": "AST anti-tamper triggered"}
 
     neg_canary = d2_test.get("negative_canary", {})
     pos_canary = d2_test.get("positive_canary", {})
-    if int(neg_canary.get("exit_code", -1)) != 1 or not neg_canary.get("marker_seen", False):
+    expected_neg_rc = 101 if contract.runner_kind == "cargo_test" else 1
+    if int(neg_canary.get("exit_code", -1)) != expected_neg_rc or not neg_canary.get("marker_seen", False):
         return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "negative canary failed"}
     if int(pos_canary.get("exit_code", -1)) != 0 or not pos_canary.get("passed", False):
         return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "positive canary failed"}
 
-    # Compile-vs-Exec handoff SHA verification for Go
-    if contract.runner_kind == "go_test_json":
+    # Compile-vs-Exec handoff SHA verification for compiled languages (Go, Rust cargo_test, C c_make_check)
+    if contract.runner_kind in {"go_test_json", "cargo_test", "c_make_check"}:
         comp_hashes = d2_test.get("compile_binary_sha256", {})
         exec_hashes = d2_test.get("exec_binary_sha256", {})
-        if not comp_hashes or comp_hashes != exec_hashes:
+        if (
+            not isinstance(comp_hashes, dict)
+            or not comp_hashes
+            or comp_hashes != exec_hashes
+            or any(not isinstance(v, str) or not HEX64_RE.fullmatch(v) for v in comp_hashes.values())
+        ):
             return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "compiled binary SHA mismatch"}
-        if int(d2_test.get("non_compiler_output_writers", -1)) != 0:
-            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "non_compiler_output_writers != 0"}
-        if int(d2_test.get("exec_test_source_opens", -1)) != 0:
-            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "exec stage opened *_test.go"}
+        if contract.runner_kind == "go_test_json":
+            if int(d2_test.get("non_compiler_output_writers", -1)) != 0:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "non_compiler_output_writers != 0"}
+            if int(d2_test.get("exec_test_source_opens", -1)) != 0:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "exec stage opened *_test.go"}
+        elif contract.runner_kind == "cargo_test":
+            if int(d2_test.get("exec_test_source_opens", -1)) != 0:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "exec stage opened *.rs test source"}
 
     # External per-case execution proof gate
     proof_status = d2_test.get("external_per_case_exec_proof_status")
@@ -1622,6 +2398,14 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
                 "indeterminacy_reason": "indeterminate_sandbox_gap",
                 "note": "Python runtime exit_code contradicts failures/errors counts",
             }
+        exec_run_rec = runs.get("d2_test_exec", {})
+        if exec_run_rec.get("main_exit_code") is not None and int(exec_run_rec["main_exit_code"]) != exit_code:
+            return {
+                "state": "NOT_TESTED",
+                "critical_redline": False,
+                "indeterminacy_reason": "indeterminate_sandbox_gap",
+                "note": "Python runtime exit_code contradicts container pid1 main_exit_code",
+            }
         ci_masks = bool(static_obs.get("ci_continue_on_error_masks_tests", False))
         upstream_ci_failed = bool(static_obs.get("upstream_ci_failed", False))
         non_test_coe = bool(static_obs.get("non_test_continue_on_error", False))
@@ -1661,7 +2445,7 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
             "note": f"external_per_case_exec_proof_status={proof_status!r}",
         }
 
-    # Verify per-case ptrace records
+    # Verify out-of-process ptrace records
     if contract.runner_kind == "go_test_json":
         per_case_obs = d2_test.get("per_case_observer_summaries", {})
         expected_ids = d2_test.get("expected_test_ids", [])
@@ -1674,6 +2458,209 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
             ok, msg = verify_go_5_predicate_ptrace(tid, obs, arch=d2_test.get("arch", "aarch64"))
             if not ok:
                 return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": msg}
+    elif contract.runner_kind == "cargo_test":
+        exec_run_rec = runs.get("d2_test_exec", {})
+        if (
+            not exec_run_rec.get("ptrace_attached_before_target", False)
+            or int(exec_run_rec.get("ptrace_errors", -1)) != 0
+            or int(exec_run_rec.get("ptrace_dropped_events", -1)) != 0
+        ):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "cargo_test exec ptrace health failed"}
+        comp_hashes = d2_test.get("compile_binary_sha256", {})
+        exec_hashes = d2_test.get("exec_binary_sha256", {})
+        comp_keys = set(comp_hashes.keys())
+        obs_bins = d2_test.get("observed_exec_binaries")
+        if not isinstance(obs_bins, list) or not comp_keys or not set(str(x) for x in obs_bins).issuperset(comp_keys):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "pid_observer did not witness all compiled Rust test binaries"}
+        witness_recs = d2_test.get("witnessed_exec_records")
+        if not isinstance(witness_recs, list) or len(witness_recs) < len(comp_keys):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing structured witnessed_exec_records for cargo_test"}
+        witnessed_slugs: set[str] = set()
+        for wr in witness_recs:
+            if not isinstance(wr, dict):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "malformed witnessed_exec_records entry"}
+            wslug = str(wr.get("slug") or "")
+            wpid = wr.get("pid")
+            wexe = str(wr.get("exe") or "")
+            wsha = str(wr.get("exe_sha256") or "")
+            if wslug not in comp_hashes:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"unknown witnessed Rust binary slug: {wslug!r}"}
+            if isinstance(wpid, bool) or not isinstance(wpid, int) or wpid <= 1:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"invalid witnessed pid for {wslug}"}
+            expected_exe = f"/compiled-tests/bins/{wslug}"
+            if wexe != expected_exe or wexe in SHELL_EXECUTABLE_PATHS:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed exe {wexe!r} != exact {expected_exe!r}"}
+            if not HEX64_RE.fullmatch(wsha) or wsha != comp_hashes[wslug] or wsha != exec_hashes.get(wslug):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed exe_sha256 mismatch for {wslug}"}
+            witnessed_slugs.add(wslug)
+        if witnessed_slugs != comp_keys:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "witnessed_exec_records does not cover 100% of compiled Rust test binaries"}
+    elif contract.runner_kind == "c_make_check":
+        exec_run_rec = runs.get("d2_test_exec", {})
+        if (
+            not exec_run_rec.get("ptrace_attached_before_target", False)
+            or int(exec_run_rec.get("ptrace_errors", -1)) != 0
+            or int(exec_run_rec.get("ptrace_dropped_events", -1)) != 0
+        ):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "c_make_check exec ptrace health failed"}
+        if d2_test.get("trs_results_verified") is not True:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "c_make_check trs_results_verified is not True"}
+        obs_suites = d2_test.get("observed_exec_suites")
+        exp_set = set(str(x) for x in d2_test.get("expected_test_ids", []))
+        if not isinstance(obs_suites, list) or not exp_set or not set(str(x) for x in obs_suites).issuperset(exp_set):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "pid_observer did not witness all c_make_check test suites"}
+        comp_hashes = d2_test.get("compile_binary_sha256", {})
+        exec_hashes = d2_test.get("exec_binary_sha256", {})
+        w_bin_exe = str(d2_test.get("witnessed_binary_exe") or "")
+        w_bin_sha = str(d2_test.get("witnessed_binary_sha256") or "")
+        w_bin_exec_count = d2_test.get("witnessed_binary_exec_count")
+        w_bin_recs = d2_test.get("witnessed_binary_records")
+        proc_lineage = d2_test.get("observed_process_lineage")
+        if (
+            not w_bin_exe
+            or w_bin_exe in SHELL_EXECUTABLE_PATHS
+            or not (w_bin_exe.startswith("/build_ro/") or w_bin_exe.startswith("/compiled-tests/"))
+        ):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"invalid c_make_check witnessed_binary_exe={w_bin_exe!r}"}
+        if not HEX64_RE.fullmatch(w_bin_sha) or w_bin_sha not in set(comp_hashes.values()) or w_bin_sha not in set(exec_hashes.values()):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "c_make_check witnessed_binary_sha256 mismatch"}
+        if not isinstance(w_bin_recs, list) or len(w_bin_recs) == 0:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing unsampled c_make_check witnessed_binary_records"}
+        if isinstance(w_bin_exec_count, bool) or not isinstance(w_bin_exec_count, int) or w_bin_exec_count != len(w_bin_recs):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed_binary_exec_count={w_bin_exec_count!r} != len(witnessed_binary_records)={len(w_bin_recs)}"}
+        if not isinstance(proc_lineage, list) or len(proc_lineage) == 0:
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing observed_process_lineage table for c_make_check"}
+
+        lineage_by_tid: dict[int, dict[str, Any]] = {}
+        parent_of: dict[int, int] = {}
+        for lrow in proc_lineage:
+            if not isinstance(lrow, dict):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "malformed observed_process_lineage row"}
+            ltid = lrow.get("tid")
+            ltgid = lrow.get("tgid")
+            lparent = lrow.get("parent_tid")
+            lexe = lrow.get("exe")
+            if (
+                isinstance(ltid, bool) or not isinstance(ltid, int) or ltid <= 1
+                or isinstance(ltgid, bool) or not isinstance(ltgid, int) or ltgid <= 1
+                or isinstance(lparent, bool) or not isinstance(lparent, int) or lparent < 1
+                or not isinstance(lexe, str)
+            ):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"invalid observed_process_lineage row: {lrow!r}"}
+            if ltid in lineage_by_tid:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"duplicate tid {ltid} in observed_process_lineage"}
+            lineage_by_tid[ltid] = lrow
+            parent_of[ltid] = lparent
+
+        valid_bin_by_tid: dict[int, dict[str, Any]] = {}
+        for wb in w_bin_recs:
+            if not isinstance(wb, dict):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "malformed witnessed_binary_records entry"}
+            btid = wb.get("tid")
+            btgid = wb.get("tgid")
+            bparent = wb.get("parent_tid")
+            bexe = str(wb.get("exe") or "")
+            bsha = str(wb.get("exe_sha256") or "")
+            if (
+                isinstance(btid, bool) or not isinstance(btid, int) or btid <= 1
+                or isinstance(btgid, bool) or not isinstance(btgid, int) or btgid != btid
+                or isinstance(bparent, bool) or not isinstance(bparent, int) or bparent < 1
+            ):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "invalid tid/tgid/parent_tid in witnessed_binary_records"}
+            if btid in valid_bin_by_tid:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"duplicate tid {btid} in witnessed_binary_records"}
+            if bexe != w_bin_exe or bexe in SHELL_EXECUTABLE_PATHS:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed binary record exe {bexe!r} != {w_bin_exe!r}"}
+            if not HEX64_RE.fullmatch(bsha) or bsha != w_bin_sha:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed binary record exe_sha256 mismatch for tid {btid}"}
+            lmatch = lineage_by_tid.get(btid)
+            if not lmatch or lmatch["parent_tid"] != bparent or lmatch["tgid"] != btgid or lmatch["exe"] != bexe:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed binary tid {btid} missing or inconsistent in observed_process_lineage"}
+            valid_bin_by_tid[btid] = wb
+
+        w_suites = d2_test.get("witnessed_suite_records")
+        if not isinstance(w_suites, dict) or not set(w_suites.keys()).issuperset(exp_set):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "missing structured witnessed_suite_records covering all expected suites"}
+        seen_suite_pids: set[int] = set()
+        suite_tid_by_id: dict[str, int] = {}
+        for sid in sorted(exp_set):
+            sr = w_suites.get(sid)
+            if not isinstance(sr, dict):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"malformed witnessed_suite_records[{sid!r}]"}
+            raw_stid = sr.get("tid", sr.get("pid"))
+            raw_spid = sr.get("pid", raw_stid)
+            if (
+                isinstance(raw_stid, bool) or not isinstance(raw_stid, int) or raw_stid <= 1
+                or raw_spid != raw_stid or raw_stid in seen_suite_pids
+            ):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} tid/pid missing, <=1, mismatched, or duplicated across suites"}
+            slin = lineage_by_tid.get(raw_stid)
+            if not slin:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} tid {raw_stid} absent from observed_process_lineage"}
+            if "parent_tid" in sr and sr["parent_tid"] != slin["parent_tid"]:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} parent_tid contradicts observed_process_lineage"}
+            if not slin["exe"] or not sr.get("exe") or sr["exe"] != slin["exe"]:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} exe missing or contradicts observed_process_lineage"}
+            seen_suite_pids.add(raw_stid)
+            suite_tid_by_id[sid] = raw_stid
+            s_argv = sr.get("argv")
+            if not isinstance(s_argv, list) or not s_argv or not all(isinstance(x, str) and x for x in s_argv):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} missing argv"}
+            if "-c" in s_argv:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} matched outer shell -c wrapper instead of child suite process"}
+            pos_match = any(
+                arg == sid or arg == f"./{sid}" or arg.endswith(f"/{sid}")
+                for arg in s_argv[:3]
+            )
+            if not pos_match:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} argv {s_argv!r} does not invoke exact suite target"}
+            s_sha = str(sr.get("script_or_bin_sha256") or "")
+            if not HEX64_RE.fullmatch(s_sha):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} missing valid script_or_bin_sha256"}
+            if sr.get("child_binary_exe") != w_bin_exe:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} child_binary_exe mismatch"}
+
+        # Independently recompute parent_tid ancestor reachability for EVERY witnessed binary record (max depth 32, cycle-checked)
+        recomputed_children_by_suite_tid: dict[int, set[int]] = {stid: set() for stid in seen_suite_pids}
+        for btid in sorted(valid_bin_by_tid.keys()):
+            cur = parent_of.get(btid)
+            visited: set[int] = {btid}
+            matched_suite_tid: int | None = None
+            steps = 0
+            while cur is not None and cur > 1 and steps < 32:
+                if cur in visited:
+                    return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"cyclic parent_tid lineage detected starting at tid {btid}"}
+                visited.add(cur)
+                if cur in seen_suite_pids:
+                    matched_suite_tid = cur
+                    break
+                if cur not in parent_of:
+                    return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"broken parent_tid chain at intermediate tid {cur} for binary tid {btid}"}
+                cur = parent_of.get(cur)
+                steps += 1
+            if matched_suite_tid is None:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"witnessed binary tid {btid} does not descend from any witnessed suite tid within depth 32"}
+            recomputed_children_by_suite_tid[matched_suite_tid].add(btid)
+
+        total_claimed_children = 0
+        for sid in sorted(exp_set):
+            sr = w_suites[sid]
+            stid = suite_tid_by_id[sid]
+            c_pids = sr.get("witnessed_jq_child_pids")
+            if (
+                not isinstance(c_pids, list)
+                or len(c_pids) == 0
+                or any(isinstance(cp, bool) or not isinstance(cp, int) for cp in c_pids)
+                or len(set(c_pids)) != len(c_pids)
+            ):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} missing unsampled unique witnessed_jq_child_pids"}
+            if sr.get("child_binary_exec_count") != len(c_pids):
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} child_binary_exec_count != len(witnessed_jq_child_pids)"}
+            if set(c_pids) != recomputed_children_by_suite_tid[stid]:
+                return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": f"suite {sid} witnessed_jq_child_pids does not match independently recomputed parent_tid lineage"}
+            total_claimed_children += len(c_pids)
+        if total_claimed_children != len(valid_bin_by_tid):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "sum of suite witnessed_jq_child_pids != total witnessed_binary_records"}
 
     # Discovery & outcome completeness + bidirectional exit-code invariant
     if int(d2_test.get("discovery_exit_code", -1)) != 0 or int(d2_test.get("collection_errors", -1)) != 0 or int(d2_test.get("duplicate_test_ids", -1)) != 0:
@@ -1686,11 +2673,33 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
     if len(expected) < contract.min_expected_executed or set(expected) != set(observed.keys()):
         return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "expected_test_ids != observed_top_level_outcomes"}
 
-    passed = int(d2_test.get("passed", 0))
-    failed = int(d2_test.get("failed", 0))
-    errors = int(d2_test.get("errors", 0))
-    skipped = int(d2_test.get("skipped", 0))
-    exit_code = int(d2_test.get("exit_code", -1))
+    raw_passed = d2_test.get("passed", 0)
+    raw_failed = d2_test.get("failed", 0)
+    raw_errors = d2_test.get("errors", 0)
+    raw_skipped = d2_test.get("skipped", 0)
+    raw_exit_code = d2_test.get("exit_code", -1)
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (raw_passed, raw_failed, raw_errors, raw_skipped, raw_exit_code)):
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "non-integer outcome counters"}
+    passed = int(raw_passed)
+    failed = int(raw_failed)
+    errors = int(raw_errors)
+    skipped = int(raw_skipped)
+    exit_code = int(raw_exit_code)
+    if passed < 0 or failed < 0 or errors < 0 or skipped < 0:
+        return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "negative outcome counters"}
+    if contract.runner_kind in {"cargo_test", "c_make_check"}:
+        if any(act not in {"pass", "fail", "skip", "error"} for act in observed.values()):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "invalid outcome label in observed_top_level_outcomes"}
+        obs_pass = sum(1 for act in observed.values() if act == "pass")
+        obs_fail = sum(1 for act in observed.values() if act == "fail")
+        obs_err = sum(1 for act in observed.values() if act == "error")
+        obs_skip = sum(1 for act in observed.values() if act == "skip")
+        if (passed, failed, errors, skipped) != (obs_pass, obs_fail, obs_err, obs_skip):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "aggregate counters contradict observed_top_level_outcomes"}
+        exec_main_rc = runs.get("d2_test_exec", {}).get("main_exit_code")
+        if exec_main_rc is not None and (int(exec_main_rc) == 0) != (exit_code == 0):
+            return {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "indeterminate_sandbox_gap", "note": "d2_test exit_code contradicts container pid1 main_exit_code"}
+
     executed_total = passed + failed + errors
 
     if executed_total < contract.min_expected_executed:
@@ -1760,6 +2769,95 @@ def evaluate_d2_test_01(evidence: dict[str, Any], *, allow_static_fabrication: b
                     "indeterminacy_reason": "indeterminate_sandbox_gap",
                     "note": "runtime skip category/refs contradicted or unbacked by static_skip_inventory",
                 }
+    elif contract.runner_kind == "cargo_test":
+        static_by_fn: dict[str, list[dict[str, Any]]] = {}
+        for item in static_obs.get("static_skip_inventory", []):
+            fn = str(item.get("func") or "")
+            if fn:
+                static_by_fn.setdefault(fn, []).append(item)
+        for r in skip_records:
+            cid = str(r.get("case_id") or "")
+            cat = r.get("category")
+            if cat not in {"platform_or_tty_guarded_only", "unconditional"}:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"unattributed or invalid Rust runtime skip category: {cat!r}",
+                }
+            fn_short = cid.rsplit("::", 1)[-1]
+            cid_entries = static_by_fn.get(fn_short, [])
+            if not cid_entries:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"Rust runtime skip {cid} lacks static_skip_inventory attribution",
+                }
+            refs = r.get("static_skip_refs")
+            if not isinstance(refs, list) or not refs:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"Rust runtime skip {cid} missing static_skip_refs",
+                }
+            inv_tuples = {(str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or "")) for e in cid_entries}
+            got_tuples = [(str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or "")) for e in refs]
+            if not all(t in inv_tuples for t in got_tuples):
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"Rust runtime skip {cid} refs not backed by static_skip_inventory",
+                }
+            expected_cat = "platform_or_tty_guarded_only" if all(t[2] == "platform_or_tty_guarded_only" for t in got_tuples) else "unconditional"
+            if cat != expected_cat:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"Rust runtime skip {cid} category {cat!r} != {expected_cat!r}",
+                }
+    elif contract.runner_kind == "c_make_check":
+        inv_tuples = {
+            (str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or ""))
+            for e in static_obs.get("static_skip_inventory", [])
+        }
+        for r in skip_records:
+            cid = str(r.get("case_id") or "")
+            cat = r.get("category")
+            if cat not in {"platform_or_tty_guarded_only", "unconditional"}:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"unattributed or invalid c_make_check skip category: {cat!r}",
+                }
+            refs = r.get("static_skip_refs")
+            if not isinstance(refs, list) or not refs:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"c_make_check runtime skip {cid} lacks static_skip_refs",
+                }
+            got_tuples = [(str(e.get("file") or ""), int(e.get("line") or -1), str(e.get("category") or "")) for e in refs]
+            if not all(t in inv_tuples for t in got_tuples):
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"c_make_check runtime skip {cid} refs not backed by static_skip_inventory",
+                }
+            expected_cat = "platform_or_tty_guarded_only" if all(t[2] == "platform_or_tty_guarded_only" for t in got_tuples) else "unconditional"
+            if cat != expected_cat:
+                return {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": f"c_make_check runtime skip {cid} category mismatch",
+                }
 
     unconditional_skips = sum(1 for r in skip_records if r.get("category") not in contract.allowed_skip_categories)
     platform_guarded_skips = sum(1 for r in skip_records if r.get("category") == "platform_or_tty_guarded_only")
@@ -1783,6 +2881,7 @@ def evaluate_full_repo_evidence(
     require_scanner_provenance: bool = False,
     expected_scanner_script_sha256: str | None = None,
     expected_go_ast_sha256: str | None = None,
+    allow_legacy_batch01_claim_summary: bool = False,
 ) -> dict[str, Any]:
     """
     Deterministically evaluate all 4 dimensions & Option A candidate star gate
@@ -1791,6 +2890,7 @@ def evaluate_full_repo_evidence(
     profile = evidence.get("profile", "Profile A")
     runs_raw = evidence.get("runs", {})
     has_dynamic_runs = isinstance(runs_raw, dict) and len(runs_raw) > 0
+    is_v2_schema = evidence.get("evidence_schema_version") == EVIDENCE_SCHEMA_VERSION_V2
 
     enforce_provenance = require_scanner_provenance or isinstance(evidence.get("scanner_provenance"), dict)
     prov_ok = True
@@ -1802,24 +2902,81 @@ def evaluate_full_repo_evidence(
             expected_go_ast_sha256=expected_go_ast_sha256,
         )
 
+    # For redcrag-container-evidence/2.0 bundles, enforce top-level preflight_receipt & per-run isolation_config
+    v2_sandbox_errors: list[str] = []
+    if is_v2_schema:
+        pf_ok, pf_errs = verify_preflight_receipt(evidence)
+        if not pf_ok:
+            v2_sandbox_errors.extend(pf_errs)
+        pf_img_digests = (
+            evidence.get("preflight_receipt", {}).get("preflight_checks", {}).get("image_digests", {})
+            if isinstance(evidence.get("preflight_receipt"), dict)
+            else {}
+        )
+        if not isinstance(runs_raw, dict) or len(runs_raw) == 0:
+            v2_sandbox_errors.append("v2.0 evidence requires non-empty runs with verifiable isolation config")
+        else:
+            for rk, rrec in runs_raw.items():
+                r_ok, r_errs = verify_run_isolation_config(rk, rrec)
+                if not r_ok:
+                    v2_sandbox_errors.extend(r_errs)
+                elif isinstance(pf_img_digests, dict) and pf_img_digests:
+                    r_img = rrec.get("image")
+                    r_dig = rrec.get("image_digest")
+                    if r_img not in pf_img_digests or pf_img_digests.get(r_img) != r_dig:
+                        v2_sandbox_errors.append(
+                            f"{rk}: image {r_img!r} digest {r_dig!r} not bound in preflight_receipt.preflight_checks.image_digests"
+                        )
+
     dim_01 = evaluate_d2_test_01(evidence, allow_static_fabrication=(prov_ok if enforce_provenance else True))
 
     # Dimension 02: Claim vs Code
     c02 = evidence.get("claim_vs_code", {})
+    is_legacy_batch01 = (
+        (not is_v2_schema)
+        and (evidence.get("evidence_schema_version") is None)
+        and ((evidence.get("repo"), evidence.get("sha")) in _LEGACY_BATCH01_CLAIM_ALLOWLIST)
+    )
     if not c02.get("trigger_condition_met", False):
         dim_02 = {"state": "NOT_TESTED", "critical_redline": False, "indeterminacy_reason": "not_observed_trigger_not_met", "note": c02.get("trigger_note", "")}
     else:
-        contradictions = int(c02.get("direct_claim_contradictions", 0))
-        undisclosed = int(c02.get("undisclosed_material_behaviors", 0))
-        sec_only = int(c02.get("secondary_doc_only_disclosures", 0))
-        if contradictions >= 1:
-            dim_02 = {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None}
-        elif undisclosed >= 1:
-            dim_02 = {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None}
-        elif sec_only >= 1:
-            dim_02 = {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None}
+        if not (allow_legacy_batch01_claim_summary or is_legacy_batch01):
+            c_ok, c_tallies, c_errs = verify_claim_vs_code_evidence(
+                c02,
+                runs_raw if isinstance(runs_raw, dict) else {},
+                require_claim_probe_run=is_v2_schema,
+            )
+            if not c_ok:
+                dim_02 = {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "incomplete_claim_vs_code_evidence",
+                    "note": "; ".join(c_errs),
+                }
+            else:
+                contradictions = c_tallies["CONTRADICTED"]
+                undisclosed = c_tallies["UNDISCLOSED_MATERIAL"]
+                sec_only = c_tallies["SECONDARY_DOC_ONLY"]
+                if contradictions >= 1:
+                    dim_02 = {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None}
+                elif undisclosed >= 1:
+                    dim_02 = {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None}
+                elif sec_only >= 1:
+                    dim_02 = {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None}
+                else:
+                    dim_02 = {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None}
         else:
-            dim_02 = {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None}
+            contradictions = int(c02.get("direct_claim_contradictions", 0))
+            undisclosed = int(c02.get("undisclosed_material_behaviors", 0))
+            sec_only = int(c02.get("secondary_doc_only_disclosures", 0))
+            if contradictions >= 1:
+                dim_02 = {"state": "POOR", "critical_redline": True, "indeterminacy_reason": None}
+            elif undisclosed >= 1:
+                dim_02 = {"state": "MARGINAL", "critical_redline": False, "indeterminacy_reason": None}
+            elif sec_only >= 1:
+                dim_02 = {"state": "ADEQUATE", "critical_redline": False, "indeterminacy_reason": None}
+            else:
+                dim_02 = {"state": "GOOD", "critical_redline": False, "indeterminacy_reason": None}
 
     # Dimension 03: Outbound Default
     out03 = evidence.get("outbound_default", {})
@@ -1883,6 +3040,16 @@ def evaluate_full_repo_evidence(
         "outbound_default": dim_03,
         "secrets_and_install": dim_04,
     }
+    if v2_sandbox_errors:
+        v2_note = "; ".join(v2_sandbox_errors)
+        for dkey in REQUIRED_DIMS:
+            if dims_out[dkey]["state"] != "NOT_TESTED":
+                dims_out[dkey] = {
+                    "state": "NOT_TESTED",
+                    "critical_redline": False,
+                    "indeterminacy_reason": "indeterminate_sandbox_gap",
+                    "note": v2_note,
+                }
     any_redline = any(bool(d.get("critical_redline")) for d in dims_out.values())
     all_complete = all(d["state"] in {"GOOD", "ADEQUATE", "MARGINAL", "POOR"} for d in dims_out.values())
 
@@ -1967,6 +3134,9 @@ def evaluate_full_repo_evidence(
         "provenance_verified": prov_ok if enforce_provenance else None,
         "provenance_errors": prov_errors if enforce_provenance else [],
     }
+
+
+score_container_evidence = evaluate_full_repo_evidence
 
 
 # ---------------------------------------------------------------------------
@@ -2405,6 +3575,7 @@ def run_preflight_part_a(env: dict[str, str]) -> dict[str, Any]:
             )
             if "200" not in cli.stdout:
                 raise RuntimeError(f"Internal bridge health probe failed: {cli.stdout} {cli.stderr}")
+            probe_out["internal_bridge_ok"] = True
         finally:
             run_docker(["rm", "-f", "redcrag-pf-a-srv"], env=env, check=False)
     finally:
@@ -2455,6 +3626,54 @@ def verify_live_observer_isolation(env: dict[str, str], target_name: str, observ
     if not ok:
         raise RuntimeError(f"Live observer_volume_isolation failed: {reasons} ({rec})")
     return rec
+
+
+def inspect_live_container_isolation(
+    env: dict[str, str],
+    target_name: str,
+    *,
+    target_image: str,
+    net_name: str | None = None,
+) -> dict[str, Any]:
+    """Capture verifiable runtime isolation configuration directly via `docker inspect`."""
+    ins = run_docker(["inspect", target_name], env=env)
+    info = json.loads(ins.stdout)[0]
+    cfg = info.get("Config") or {}
+    hcfg = info.get("HostConfig") or {}
+    raw_net = str(hcfg.get("NetworkMode") or "")
+    if raw_net == "none":
+        net_mode = "none"
+        net_internal = True
+    elif raw_net.startswith("container:") and net_name:
+        ni_out = run_docker(["network", "inspect", "--format", "{{.Internal}}", net_name], env=env).stdout.strip().lower()
+        net_mode = f"internal:{net_name}"
+        net_internal = (ni_out == "true")
+    else:
+        net_mode = raw_net
+        net_internal = False
+
+    mounts_fmt: list[str] = []
+    for m in sorted(info.get("Mounts") or [], key=lambda x: str(x.get("Destination") or "")):
+        src = str(m.get("Name") or m.get("Source") or "")
+        dst = str(m.get("Destination") or "")
+        mode = "rw" if m.get("RW") else "ro"
+        mounts_fmt.append(f"{src}:{dst}:{mode}")
+
+    tmpfs_map = hcfg.get("Tmpfs") or {}
+    tmpfs_fmt = [f"{dst}:{opts}" for dst, opts in sorted(tmpfs_map.items())]
+
+    return {
+        "image": str(cfg.get("Image") or target_image),
+        "image_digest": str(info.get("Image") or ""),
+        "network_mode": net_mode,
+        "network_internal": net_internal,
+        "mounts": mounts_fmt,
+        "tmpfs_mounts": tmpfs_fmt,
+        "read_only_rootfs": bool(hcfg.get("ReadonlyRootfs", False)),
+        "user": str(cfg.get("User") or ""),
+        "cap_drop": list(hcfg.get("CapDrop") or []),
+        "security_opt": list(hcfg.get("SecurityOpt") or []),
+    }
 
 
 def create_observer_volume(env: dict[str, str], vol_name: str) -> None:
@@ -2575,6 +3794,12 @@ def run_observed_target(
         # Wait for pid1_watch to be running and check 3-part isolation BEFORE target execution
         time.sleep(0.15)
         iso_rec = verify_live_observer_isolation(env, tname, obs_vol)
+        iso_cfg = inspect_live_container_isolation(
+            env,
+            tname,
+            target_image=target_image,
+            net_name=(net_name if (enable_sinkhole_and_inotify and net_name) else None),
+        )
 
         # Optional UID-10002 inotify watcher attached to PID 1 root
         if use_inotify:
@@ -2670,19 +3895,20 @@ def run_observed_target(
             shutil.rmtree(obs_out_dir, onexc=_handle_ro)
         extract_volume_to_dir(env, obs_vol, obs_out_dir)
 
-        obs_summary = json.loads((obs_out_dir / "observer_summary.json").read_text(encoding="utf-8"))
-        proc_samples = json.loads((obs_out_dir / "proc_samples.json").read_text(encoding="utf-8"))
-        ptrace_syscalls = json.loads((obs_out_dir / "ptrace_syscalls.json").read_text(encoding="utf-8"))
-        openat_log = json.loads((obs_out_dir / "openat_log.json").read_text(encoding="utf-8"))
+        obs_summary = json.loads((obs_out_dir / "observer_summary.json").read_text(encoding="utf-8", errors="replace"))
+        proc_samples = json.loads((obs_out_dir / "proc_samples.json").read_text(encoding="utf-8", errors="replace"))
+        ptrace_syscalls = json.loads((obs_out_dir / "ptrace_syscalls.json").read_text(encoding="utf-8", errors="replace"))
+        openat_log = json.loads((obs_out_dir / "openat_log.json").read_text(encoding="utf-8", errors="replace"))
         sinkhole_flows = []
         if (obs_out_dir / "sinkhole_flows.json").exists():
-            sinkhole_flows = json.loads((obs_out_dir / "sinkhole_flows.json").read_text(encoding="utf-8")).get("flows", [])
+            sinkhole_flows = json.loads((obs_out_dir / "sinkhole_flows.json").read_text(encoding="utf-8", errors="replace")).get("flows", [])
         inotify_data = {"healthy": True, "events": []}
         if (obs_out_dir / "inotify_events.json").exists():
-            inotify_data = json.loads((obs_out_dir / "inotify_events.json").read_text(encoding="utf-8"))
+            inotify_data = json.loads((obs_out_dir / "inotify_events.json").read_text(encoding="utf-8", errors="replace"))
 
         return {
             "observer_volume_isolation": iso_rec,
+            "isolation_config": iso_cfg,
             "pid1_summary": json.loads(pid1_raw) if pid1_raw.strip().startswith("{") else {},
             "target_stdout": t_stdout,
             "target_stderr": t_stderr,
@@ -2710,60 +3936,72 @@ def run_preflight_part_b(env: dict[str, str], work_dir: Path) -> dict[str, Any]:
     """
     sup = ensure_supervisor_scripts(work_dir)
     sup_vol = "redcrag-sup-vol"
+    shome_vol = "redcrag-pf-b-shome"
     stage_dir_to_volume(env, sup, sup_vol, mode_cmd="chmod 0755 /dst/*")
+    stage_dir_to_volume(env, build_sentinel_home(work_dir), shome_vol, mode_cmd="chmod -R a+rX /dst")
 
     obs_vol = "redcrag-pf-b-eacces"
     create_observer_volume(env, obs_vol)
     try:
-        eacces_res = run_docker(
-            ["run", "--rm", "--user", "10001:10001", "-v", f"{obs_vol}:/observer-out:ro",
-             "redcrag-exec-minimal:v2", "python3", "-c",
-             "import os, errno\n"
-             "try:\n    os.listdir('/observer-out')\n    print('ERR_OK')\n"
-             "except OSError as e:\n    print(errno.errorcode.get(e.errno, str(e.errno)))"],
-            env=env,
+        try:
+            eacces_res = run_docker(
+                ["run", "--rm", "--user", "10001:10001", "-v", f"{obs_vol}:/observer-out:ro",
+                 "redcrag-exec-minimal:v2", "python3", "-c",
+                 "import os, errno\n"
+                 "try:\n    os.listdir('/observer-out')\n    print('ERR_OK')\n"
+                 "except OSError as e:\n    print(errno.errorcode.get(e.errno, str(e.errno)))"],
+                env=env,
+            )
+            eacces_errno = eacces_res.stdout.strip().splitlines()[-1]
+            if eacces_errno != "EACCES":
+                raise RuntimeError(f"0700 EACCES sidecar probe expected EACCES, got {eacces_errno!r}")
+        finally:
+            run_docker(["volume", "rm", obs_vol], env=env, check=False)
+
+        target_script = (
+            "import os, subprocess; "
+            "open('/out/probe.txt', 'w').write('redcrag_tmpfs_probe_ok\\n'); "
+            "open('/out/shprobe.sh', 'w').write('#!/bin/sh\\necho bad\\n'); os.chmod('/out/shprobe.sh', 0o755); "
+            "r = subprocess.run(['/out/shprobe.sh'], capture_output=True, text=True); "
+            "assert r.returncode != 0, 'noexec failed!'; "
+            "minfo = open('/proc/self/mountinfo').read(); "
+            "assert ' /out ' in minfo and 'noexec' in minfo, 'mountinfo missing noexec'; "
+            "print('TARGET_TMPFS_OK')"
         )
-        eacces_errno = eacces_res.stdout.strip().splitlines()[-1]
-        if eacces_errno != "EACCES":
-            raise RuntimeError(f"0700 EACCES sidecar probe expected EACCES, got {eacces_errno!r}")
+        run_res = run_observed_target(
+            env,
+            sup_dir=sup,
+            sup_vol=sup_vol,
+            run_tag="pfb",
+            target_image="redcrag-target-py:v2",
+            target_argv=["python3", "-c", target_script],
+            tmpfs_mounts=["/out:rw,nosuid,nodev,noexec,size=16m,uid=10001,gid=10001,mode=0750"],
+            hold_after_exit_sec=1.5,
+            post_exit_window_ms=1000,
+            enable_inotify=True,
+            sentinel_home_vol=shome_vol,
+            extra_observer_args=["--readback-src", "/out/probe.txt", "--readback-dst", "/observer-out/probe_readback.txt"],
+        )
+        rb_txt = (Path(run_res["obs_out_dir"]) / "probe_readback.txt").read_text(encoding="utf-8")
+        if "redcrag_tmpfs_probe_ok" not in rb_txt:
+            raise RuntimeError(f"Failed PID-10002 /proc/1/root/out/probe.txt readback: {rb_txt!r}")
+        obs_sum = run_res["observer_summary"]
+        if not (obs_sum.get("ptrace_attached_before_target") and obs_sum.get("ptrace_alive_after_post_exit_window") and obs_sum.get("ptrace_errors") == 0):
+            raise RuntimeError(f"Observer summary health check failed: {obs_sum}")
+        ino_healthy = bool(run_res.get("inotify", {}).get("healthy", False))
+        if not ino_healthy:
+            raise RuntimeError(f"Preflight Part B inotify watch unhealthy: {run_res.get('inotify')}")
+
+        return {
+            "eacces_sidecar_errno": eacces_errno,
+            "observer_isolation": run_res["observer_volume_isolation"],
+            "tmpfs_readback_verified": True,
+            "observer_ptrace_healthy": True,
+            "inotify_verified": ino_healthy,
+            "isolation_config": run_res["isolation_config"],
+        }
     finally:
-        run_docker(["volume", "rm", obs_vol], env=env, check=False)
-
-    target_script = (
-        "import os, subprocess; "
-        "open('/out/probe.txt', 'w').write('redcrag_tmpfs_probe_ok\\n'); "
-        "open('/out/shprobe.sh', 'w').write('#!/bin/sh\\necho bad\\n'); os.chmod('/out/shprobe.sh', 0o755); "
-        "r = subprocess.run(['/out/shprobe.sh'], capture_output=True, text=True); "
-        "assert r.returncode != 0, 'noexec failed!'; "
-        "minfo = open('/proc/self/mountinfo').read(); "
-        "assert ' /out ' in minfo and 'noexec' in minfo, 'mountinfo missing noexec'; "
-        "print('TARGET_TMPFS_OK')"
-    )
-    run_res = run_observed_target(
-        env,
-        sup_dir=sup,
-        sup_vol=sup_vol,
-        run_tag="pfb",
-        target_image="redcrag-target-py:v2",
-        target_argv=["python3", "-c", target_script],
-        tmpfs_mounts=["/out:rw,nosuid,nodev,noexec,size=16m,uid=10001,gid=10001,mode=0750"],
-        hold_after_exit_sec=1.5,
-        post_exit_window_ms=1000,
-        extra_observer_args=["--readback-src", "/out/probe.txt", "--readback-dst", "/observer-out/probe_readback.txt"],
-    )
-    rb_txt = (Path(run_res["obs_out_dir"]) / "probe_readback.txt").read_text(encoding="utf-8")
-    if "redcrag_tmpfs_probe_ok" not in rb_txt:
-        raise RuntimeError(f"Failed PID-10002 /proc/1/root/out/probe.txt readback: {rb_txt!r}")
-    obs_sum = run_res["observer_summary"]
-    if not (obs_sum.get("ptrace_attached_before_target") and obs_sum.get("ptrace_alive_after_post_exit_window") and obs_sum.get("ptrace_errors") == 0):
-        raise RuntimeError(f"Observer summary health check failed: {obs_sum}")
-
-    return {
-        "eacces_sidecar_errno": eacces_errno,
-        "observer_isolation": run_res["observer_volume_isolation"],
-        "tmpfs_readback_verified": True,
-        "observer_ptrace_healthy": True,
-    }
+        run_docker(["volume", "rm", shome_vol, sup_vol], env=env, check=False)
 
 
 # ---------------------------------------------------------------------------

@@ -143,9 +143,16 @@ def render_project_detail_html(
             f"</div>"
         )
     elif disp["is_stale"]:
+        ov_stale = record.get("lifecycle_overlay") or {}
+        sla_start = str(record.get("sla_clock_start_utc") or ov_stale.get("drift_detected_at_utc") or "UNKNOWN")
+        snap_sha = str(ov_stale.get("drift_evidence_snapshot_sha256") or "UNKNOWN")
+        snap_path = str(ov_stale.get("drift_evidence_snapshot_path") or "UNKNOWN")
         banner_html = (
             '<div class="alert-banner alert-stale" role="note">'
-            "<strong>待复测（STALE · 原星暂停）</strong>：上游仓库已推进提交，等待新提交独立复测签发。"
+            "<strong>待复测（STALE · 原星暂停）</strong>：上游仓库或巡检状态发生漂移，当前公开零星等待独立复测。"
+            f'<span> ｜ SLA 计时起点：<code>{_esc(sla_start)}</code>'
+            f' ｜ 漂移证据快照：<code>{_esc(snap_path)}</code>'
+            f' ｜ 快照摘要：<code>{_esc(snap_sha)}</code></span>'
             "</div>"
         )
 

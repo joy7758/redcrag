@@ -1,21 +1,28 @@
-name: RedCrag Freshness & Advisory Monitor (Read-Only)
+name: RedCrag Freshness Monitor
 
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  readonly-freshness-probe:
+  probe-upstream:
     runs-on: ubuntu-latest
+    outputs:
+      exit_code: ${{ steps.probe.outputs.exit_code }}
+      action_required: ${{ steps.probe.outputs.action_required }}
+      probe_branch: ${{ steps.probe.outputs.probe_branch }}
+      probe_report_uploaded: ${{ steps.probe.outputs.probe_report_uploaded }}
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (read-only)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -32,7 +39,7 @@ jobs:
         if: steps.phase.outputs.release_phase == 'p1_live_monitored'
         uses: actions/checkout@v4
         with:
-          ref: gh-pages
+          ref: refs/heads/gh-pages
           path: .site-checkout
           fetch-depth: 1
           persist-credentials: false
@@ -45,24 +52,126 @@ jobs:
             exit 2
           fi
           mkdir -p .audit-meta
-          gh release download "$REDCRAG_P1_RELEASE_TAG" -p release-attestation.json -p site-deploy-manifest.json -D .audit-meta
+          gh release download "$REDCRAG_P1_RELEASE_TAG" \
+            -p release-attestation.json \
+            -p site-deploy-manifest.json \
+            -p baseline-index.json \
+            -p baseline-index.html \
+            -p baseline-all.jsonl.gz \
+            -D .audit-meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}
           REDCRAG_P1_RELEASE_TAG: ${{ vars.REDCRAG_P1_RELEASE_TAG }}
 
-      - name: Run P0 read-only freshness & drift self-check
-        if: steps.phase.outputs.release_phase == 'p0_archive'
+      - name: Run read-only freshness probe
+        id: probe
         run: |
-          python3 scripts/check_freshness.py --drill
-          python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --check-upstream-readonly
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Run P1 audited read-only freshness & Camo verification
-        if: steps.phase.outputs.release_phase == 'p1_live_monitored'
-        run: |
-          python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --attestation .audit-meta/release-attestation.json --expected-attestation-sha256 "$REDCRAG_EXPECTED_ATTESTATION_SHA256" --manifest .audit-meta/site-deploy-manifest.json --site-root-dir .site-checkout --require-audited-inputs --check-upstream-readonly
+          set +e
+          rm -f /tmp/probe-heartbeat.json /tmp/drift-report.json
+          if [ "$RELEASE_PHASE" = "p0_archive" ]; then
+            python3 scripts/check_freshness.py --drill
+            DRILL_RC=$?
+            if [ "$DRILL_RC" -ne 0 ]; then
+              echo "exit_code=$DRILL_RC" >> "$GITHUB_OUTPUT"
+              echo "action_required=true" >> "$GITHUB_OUTPUT"
+              echo "probe_branch=p1_bootstrap_probe" >> "$GITHUB_OUTPUT"
+              echo "probe_report_uploaded=false" >> "$GITHUB_OUTPUT"
+              exit "$DRILL_RC"
+            fi
+            if [ -f "ratings/p1-probe-targets.json" ]; then
+              TARGETS_PATH="ratings/p1-probe-targets.json"
+            elif [ -f "reports/redcrag-series/v3-phase33-p1/p1-probe-targets.json" ]; then
+              TARGETS_PATH="reports/redcrag-series/v3-phase33-p1/p1-probe-targets.json"
+            else
+              echo "FAIL-CLOSED: missing audited p1-probe-targets.json for p1_bootstrap_probe" >&2
+              echo "exit_code=2" >> "$GITHUB_OUTPUT"
+              echo "action_required=true" >> "$GITHUB_OUTPUT"
+              echo "probe_branch=p1_bootstrap_probe" >> "$GITHUB_OUTPUT"
+              echo "probe_report_uploaded=false" >> "$GITHUB_OUTPUT"
+              exit 2
+            fi
+            python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --probe-targets "$TARGETS_PATH" --check-upstream-readonly --emit-heartbeat /tmp/probe-heartbeat.json --emit-drift-report /tmp/drift-report.json --run-id "$GH_RUN_ID" --run-attempt "$GH_RUN_ATTEMPT"
+            RC=$?
+            BRANCH="p1_bootstrap_probe"
+          else
+            OVERLAY_ARG=""
+            MANIFEST_PATH=".audit-meta/site-deploy-manifest.json"
+            if [ -f "ratings/downgrade-state-overlay.json" ]; then
+              DG_COUNT="$(python3 -c 'import json, sys; d = json.load(open("ratings/downgrade-state-overlay.json", encoding="utf-8")); dg = d.get("downgrades"); isinstance(dg, list) or sys.exit(2); print(len(dg))')"
+              DG_RC=$?
+              if [ "$DG_RC" -ne 0 ]; then
+                echo "FAIL-CLOSED: malformed ratings/downgrade-state-overlay.json" >&2
+                echo "exit_code=2" >> "$GITHUB_OUTPUT"
+                echo "action_required=true" >> "$GITHUB_OUTPUT"
+                echo "probe_branch=p1_live_probe" >> "$GITHUB_OUTPUT"
+                echo "probe_report_uploaded=false" >> "$GITHUB_OUTPUT"
+                exit 2
+              fi
+              if [ "$DG_COUNT" -gt 0 ]; then
+                if [ ! -f ".site-checkout/site-deploy-manifest.json" ]; then
+                  echo "FAIL-CLOSED: downgrade-state-overlay.json has $DG_COUNT downgrade(s) but .site-checkout/site-deploy-manifest.json is missing" >&2
+                  echo "exit_code=2" >> "$GITHUB_OUTPUT"
+                  echo "action_required=true" >> "$GITHUB_OUTPUT"
+                  echo "probe_branch=p1_live_probe" >> "$GITHUB_OUTPUT"
+                  echo "probe_report_uploaded=false" >> "$GITHUB_OUTPUT"
+                  exit 2
+                fi
+                OVERLAY_ARG="--overlay ratings/downgrade-state-overlay.json --baseline-index .audit-meta/baseline-index.json --baseline-manifest .audit-meta/site-deploy-manifest.json --baseline-homepage .audit-meta/baseline-index.html --baseline-all-jsonl-gz .audit-meta/baseline-all.jsonl.gz --repo-root ."
+                MANIFEST_PATH=".site-checkout/site-deploy-manifest.json"
+              else
+                # Pure cursor_state checkpoint (downgrades[] == []): anchor to signed baseline manifest!
+                OVERLAY_ARG="--overlay ratings/downgrade-state-overlay.json"
+                MANIFEST_PATH=".audit-meta/site-deploy-manifest.json"
+              fi
+            fi
+            python3 scripts/check_freshness.py --index ratings/index.json --inventory ratings/published-camo-inventory.json --attestation .audit-meta/release-attestation.json --expected-attestation-sha256 "$REDCRAG_EXPECTED_ATTESTATION_SHA256" --manifest "$MANIFEST_PATH" --site-root-dir .site-checkout $OVERLAY_ARG --require-audited-inputs --check-upstream-readonly --check-actions-heartbeat --check-heartbeat-overdue-hours 3.5 --emit-heartbeat /tmp/probe-heartbeat.json --emit-drift-report /tmp/drift-report.json --run-id "$GH_RUN_ID" --run-attempt "$GH_RUN_ATTEMPT"
+            RC=$?
+            BRANCH="p1_live_probe"
+          fi
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+          echo "probe_branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -eq 0 ] && [ -f /tmp/probe-heartbeat.json ]; then
+            echo "action_required=false" >> "$GITHUB_OUTPUT"
+            echo "probe_report_uploaded=true" >> "$GITHUB_OUTPUT"
+          elif [ "$RC" -eq 10 ] && [ -f /tmp/drift-report.json ]; then
+            echo "action_required=true" >> "$GITHUB_OUTPUT"
+            echo "probe_report_uploaded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "action_required=true" >> "$GITHUB_OUTPUT"
+            echo "probe_report_uploaded=false" >> "$GITHUB_OUTPUT"
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REDCRAG_EXPECTED_ATTESTATION_SHA256: ${{ vars.REDCRAG_EXPECTED_ATTESTATION_SHA256 }}
+          RELEASE_PHASE: ${{ steps.phase.outputs.release_phase }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+
+      - name: Upload verified probe-heartbeat artifact (exit 0 ONLY)
+        if: steps.probe.outputs.exit_code == '0' && steps.probe.outputs.probe_report_uploaded == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-heartbeat-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: /tmp/probe-heartbeat.json
+          retention-days: 45
+          if-no-files-found: error
+
+      - name: Upload scoped drift-report artifact (exit 10 ONLY)
+        if: always() && steps.probe.outputs.exit_code == '10' && steps.probe.outputs.probe_report_uploaded == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-report-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: /tmp/drift-report.json
+          retention-days: 45
+          if-no-files-found: error
+
+      - name: Finalize job exit code
+        if: always()
+        run: |
+          if [ -z "$PROBE_EXIT_CODE" ]; then
+            exit 2
+          fi
+          exit "$PROBE_EXIT_CODE"
+        env:
+          PROBE_EXIT_CODE: ${{ steps.probe.outputs.exit_code }}

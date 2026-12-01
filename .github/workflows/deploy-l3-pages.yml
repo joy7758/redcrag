@@ -1,0 +1,285 @@
+name: RedCrag Deploy L3 Pages
+run-name: "RedCrag L3 Pages Deploy [${{ inputs.dispatch_nonce }}] ${{ inputs.gh_pages_commit_sha }} (${{ inputs.deploy_reason }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      gh_pages_commit_sha:
+        description: "Exact 40-hex commit SHA on refs/heads/gh-pages to publish"
+        required: true
+        type: string
+      deploy_reason:
+        description: "Authorized L3 deploy reason"
+        required: true
+        type: choice
+        options:
+          - m2_p1_launch
+          - emergency_downgrade
+          - manual_revoke
+      dispatch_nonce:
+        description: "Unique per-dispatch correlation nonce (8..64 safe chars)"
+        required: true
+        type: string
+
+concurrency:
+  group: "redcrag-pages-deploy"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy-l3-pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout refs/heads/gh-pages exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/gh-pages
+          path: .pages-site
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout refs/heads/main read-only metadata for inventory & sync check
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          path: .main-meta
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Assert refs/heads/gh-pages HEAD matches gh_pages_commit_sha and validate dispatch inputs
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, re, subprocess, sys
+          from pathlib import Path
+
+          exp_sha = os.environ.get("GH_PAGES_COMMIT_SHA", "")
+          reason = os.environ.get("DEPLOY_REASON", "")
+          nonce = os.environ.get("DISPATCH_NONCE", "")
+
+          if not re.fullmatch(r"[0-9a-f]{40}", exp_sha):
+              raise SystemExit(f"Invalid 40-hex gh_pages_commit_sha: {exp_sha!r}")
+          if reason not in {"m2_p1_launch", "emergency_downgrade", "manual_revoke"}:
+              raise SystemExit(f"Invalid deploy_reason: {reason!r}")
+          if not re.fullmatch(r"[A-Za-z0-9._-]{8,64}", nonce):
+              raise SystemExit(f"Invalid dispatch_nonce: {nonce!r}")
+
+          actual_sha = subprocess.check_output(
+              ["git", "-C", ".pages-site", "rev-parse", "HEAD"],
+              text=True,
+          ).strip()
+          if actual_sha != exp_sha:
+              raise SystemExit(f"HEAD mismatch on refs/heads/gh-pages: actual={actual_sha} != expected={exp_sha}")
+
+          pages_idx = Path(".pages-site/ratings/index.json").read_bytes()
+          main_idx = Path(".main-meta/ratings/index.json").read_bytes()
+          if hashlib.sha256(pages_idx).hexdigest() != hashlib.sha256(main_idx).hexdigest():
+              raise SystemExit("FAIL-CLOSED: gh-pages ratings/index.json diverges from refs/heads/main ratings/index.json")
+          if not Path(".main-meta/ratings/published-camo-inventory.json").is_file():
+              raise SystemExit("FAIL-CLOSED: missing .main-meta/ratings/published-camo-inventory.json")
+          print(f"L3_DEPLOY_VERIFIED nonce={nonce} reason={reason} commit={actual_sha}")
+          PY
+          rm -rf .pages-site/.git .main-meta/.git
+        env:
+          GH_PAGES_COMMIT_SHA: ${{ inputs.gh_pages_commit_sha }}
+          DEPLOY_REASON: ${{ inputs.deploy_reason }}
+          DISPATCH_NONCE: ${{ inputs.dispatch_nonce }}
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .pages-site
+
+      - name: Deploy L3 Pages (OIDC native)
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify full public & Camo readback (index, homepage, derived exports, current + historical records, badges, Camo)
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, time, urllib.request
+          from pathlib import Path
+
+          site_dir = Path(".pages-site")
+          main_dir = Path(".main-meta")
+          inv_obj = json.loads((main_dir / "ratings/published-camo-inventory.json").read_text(encoding="utf-8"))
+          site_origin = str(inv_obj.get("site_origin") or "").rstrip("/")
+          if not site_origin.startswith("https://"):
+              raise SystemExit(f"FAIL-CLOSED: invalid site_origin in inventory: {site_origin!r}")
+
+          idx_bytes = (site_dir / "ratings/index.json").read_bytes()
+          idx_obj = json.loads(idx_bytes.decode("utf-8"))
+          rel_phase = idx_obj.get("release_phase")
+
+          mf_gh_files = None
+          mf_path = site_dir / "site-deploy-manifest.json"
+          if mf_path.is_file():
+              mf_obj = json.loads(mf_path.read_text(encoding="utf-8"))
+              mf_gh_files = ((mf_obj.get("targets") or {}).get("gh_pages_site") or {}).get("files") or {}
+
+          inv_entries = inv_obj.get("entries") or {}
+          inv_hist_entries = inv_obj.get("historical_entries") or {}
+          rec_by_slug = {str(r["slug"]): r for r in (idx_obj.get("records") or []) if isinstance(r, dict) and r.get("slug")}
+
+          targets: list[tuple[str, str, bool]] = [
+              ("ratings/index.json", f"{site_origin}/ratings/index.json", False),
+              ("index.html", f"{site_origin}/", False),
+              ("ratings/catalog-lite.json", f"{site_origin}/ratings/catalog-lite.json", False),
+              ("ratings/modified.csv", f"{site_origin}/ratings/modified.csv", False),
+              ("ratings/all.jsonl.gz", f"{site_origin}/ratings/all.jsonl.gz", False),
+          ]
+          seen_rels = {t[0] for t in targets}
+          camo_targets: list[tuple[str, str, bool]] = []
+          seen_camo: set[tuple[str, str]] = set()
+
+          def _add_target(rel: str, url: str, must_zero_star: bool = False) -> None:
+              if rel not in seen_rels:
+                  seen_rels.add(rel)
+                  targets.append((rel, url, must_zero_star))
+
+          def _add_camo(rel: str, cu: str, must_zero_star: bool) -> None:
+              if not str(cu).startswith("https://camo.githubusercontent.com/"):
+                  raise SystemExit(f"FAIL-CLOSED: non-Camo URL for {rel}: {cu!r}")
+              key = (rel, str(cu))
+              if key not in seen_camo:
+                  seen_camo.add(key)
+                  camo_targets.append((rel, str(cu), must_zero_star))
+
+          # Current rated records + every slug registered in published-camo-inventory.json
+          target_slugs = sorted(
+              {s for s, r in rec_by_slug.items() if r.get("rating_mode") == "rated"}
+              | {str(s) for s in inv_entries.keys() if str(s) in rec_by_slug}
+          )
+          for slug in target_slugs:
+              rec = rec_by_slug[slug]
+              ov = rec.get("lifecycle_overlay") or {}
+              op_state = str(ov.get("operational_state") or "")
+              zero_star = (rec.get("rating_mode") != "rated") or (op_state in {"stale", "revoked", "archive_snapshot"})
+              b_rel = f"ratings/badges/{slug}.svg"
+              _add_target(b_rel, f"{site_origin}/{b_rel}", zero_star)
+              _add_target(f"projects/{slug}/index.html", f"{site_origin}/projects/{slug}/", zero_star)
+              _add_target(f"projects/{slug}/record.json", f"{site_origin}/projects/{slug}/record.json", False)
+              _add_target(f"projects/{slug}/fdo-header.json", f"{site_origin}/projects/{slug}/fdo-header.json", False)
+              if rel_phase == "p1_live_monitored":
+                  ent = inv_entries.get(slug) or {}
+                  c_urls = sorted(
+                      set(ov.get("active_camo_urls") or [])
+                      | set(ov.get("camo_purge_urls") or [])
+                      | set(ent.get("active_camo_urls") or [])
+                  )
+                  if rec.get("rating_mode") == "rated" and not c_urls:
+                      raise SystemExit(f"FAIL-CLOSED: rated p1_live_monitored slug={slug} missing active_camo_urls")
+                  for cu in c_urls:
+                      _add_camo(b_rel, str(cu), zero_star)
+
+          # Historical & revoked records + historical Camo URLs
+          for h_item in idx_obj.get("historical_records") or []:
+              if not isinstance(h_item, dict) or not isinstance(h_item.get("record"), dict):
+                  continue
+              hrec = h_item["record"]
+              hmeta = h_item.get("archive_meta") or {}
+              hslug = str(hrec["slug"])
+              hid = str(hrec["id"])
+              hov = hrec.get("lifecycle_overlay") or {}
+              hb_rel = f"projects/{hslug}/history/{hid}/badge.svg"
+              _add_target(hb_rel, f"{site_origin}/{hb_rel}", True)
+              _add_target(f"projects/{hslug}/history/{hid}/index.html", f"{site_origin}/projects/{hslug}/history/{hid}/", True)
+              _add_target(f"projects/{hslug}/history/{hid}/record.json", f"{site_origin}/projects/{hslug}/history/{hid}/record.json", False)
+              _add_target(f"projects/{hslug}/history/{hid}/fdo-header.json", f"{site_origin}/projects/{hslug}/history/{hid}/fdo-header.json", False)
+              if hmeta.get("archive_status") == "promoted_p0_snapshot":
+                  _add_target(f"projects/{hslug}/history/{hid}/frozen-p0-record.json", f"{site_origin}/projects/{hslug}/history/{hid}/frozen-p0-record.json", False)
+                  _add_target(f"projects/{hslug}/history/{hid}/frozen-p0-fdo-header.json", f"{site_origin}/projects/{hslug}/history/{hid}/frozen-p0-fdo-header.json", False)
+              hent = inv_hist_entries.get(hid) or {}
+              hc_urls = sorted(
+                  set(hov.get("active_camo_urls") or [])
+                  | set(hov.get("camo_purge_urls") or [])
+                  | set(hent.get("active_camo_urls") or [])
+                  | set(hent.get("camo_purge_urls") or [])
+              )
+              if rel_phase == "p1_live_monitored" and hov.get("operational_state") == "revoked" and not hc_urls:
+                  raise SystemExit(f"FAIL-CLOSED: revoked historical record {hid} missing Camo readback URLs")
+              for cu in hc_urls:
+                  _add_camo(hb_rel, str(cu), True)
+
+          # Every registered entry in published-camo-inventory.json (current & historical) MUST exist on disk (fail-closed!)
+          for slug_inv, ent_inv in sorted(inv_entries.items()):
+              if not isinstance(ent_inv, dict):
+                  raise SystemExit(f"FAIL-CLOSED: malformed inventory.entries[{slug_inv!r}]")
+              b_rel_inv = str(ent_inv.get("badge_dest_rel_path") or f"ratings/badges/{slug_inv}.svg")
+              if not (site_dir / b_rel_inv).is_file():
+                  raise SystemExit(f"FAIL-CLOSED: registered inventory badge missing on disk: {b_rel_inv}")
+              if str(slug_inv) not in rec_by_slug:
+                  raise SystemExit(f"FAIL-CLOSED: registered inventory slug missing from ratings/index.json: {slug_inv!r}")
+
+          # Every historical_entries item in inventory MUST exist on disk & match Camo (fail-closed if missing!)
+          for hid, hent in sorted(inv_hist_entries.items()):
+              if not isinstance(hent, dict):
+                  raise SystemExit(f"FAIL-CLOSED: malformed inventory.historical_entries[{hid!r}]")
+              hb_rel = str(hent.get("badge_dest_rel_path") or "")
+              if not hb_rel or not (site_dir / hb_rel).is_file():
+                  raise SystemExit(f"FAIL-CLOSED: registered historical inventory badge missing on disk for {hid}: {hb_rel!r}")
+              _add_target(hb_rel, f"{site_origin}/{hb_rel}", True)
+              hc_extra = sorted(set(hent.get("active_camo_urls") or []) | set(hent.get("camo_purge_urls") or []))
+              if rel_phase == "p1_live_monitored" and not hc_extra:
+                  raise SystemExit(f"FAIL-CLOSED: registered historical inventory entry {hid} has zero Camo URLs")
+              for cu in hc_extra:
+                  _add_camo(hb_rel, str(cu), True)
+
+          expected_hashes: dict[str, str] = {}
+          for rel, _, _ in targets:
+              raw_b = (site_dir / rel).read_bytes()
+              dig = hashlib.sha256(raw_b).hexdigest()
+              if mf_gh_files is not None and rel in mf_gh_files and mf_gh_files[rel].get("sha256") != dig:
+                  raise SystemExit(f"FAIL-CLOSED: site-deploy-manifest.json hash mismatch for {rel}")
+              expected_hashes[rel] = dig
+
+          def _fetch_bytes(url: str) -> tuple[int, bytes]:
+              req = urllib.request.Request(url, headers={"User-Agent": "redcrag-l3-readback/1.0", "Cache-Control": "no-cache"})
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return int(resp.status), resp.read()
+
+          for attempt in range(1, 7):
+              mismatches = []
+              for rel, url, must_zero in targets:
+                  try:
+                      st, body = _fetch_bytes(url)
+                      got_sha = hashlib.sha256(body).hexdigest()
+                      if st != 200 or got_sha != expected_hashes[rel]:
+                          mismatches.append(f"{rel}: status={st} got={got_sha[:12]} exp={expected_hashes[rel][:12]}")
+                      elif must_zero:
+                          txt = body.decode("utf-8", errors="replace")
+                          if "★" in txt or "☆" in txt:
+                              mismatches.append(f"{rel}: unexpected star glyphs on zero-star/historical artifact")
+                  except Exception as exc:
+                      mismatches.append(f"{rel}: err={exc}")
+              for rel, cu, must_zero in camo_targets:
+                  try:
+                      purge_req = urllib.request.Request(cu, method="PURGE", headers={"User-Agent": "redcrag-l3-readback/1.0"})
+                      try:
+                          urllib.request.urlopen(purge_req, timeout=10).read()
+                      except Exception:
+                          pass
+                      st, body = _fetch_bytes(cu)
+                      got_sha = hashlib.sha256(body).hexdigest()
+                      if st != 200 or got_sha != expected_hashes[rel]:
+                          mismatches.append(f"camo({rel}): status={st} got={got_sha[:12]} exp={expected_hashes[rel][:12]}")
+                      elif must_zero:
+                          txt = body.decode("utf-8", errors="replace")
+                          if "★" in txt or "☆" in txt:
+                              mismatches.append(f"camo({rel}): unexpected star glyphs on zero-star/historical Camo badge")
+                  except Exception as exc:
+                      mismatches.append(f"camo({rel}): err={exc}")
+              if not mismatches:
+                  print(f"L3_FULL_READBACK_OK attempt={attempt} checked_files={len(targets)} checked_camo={len(camo_targets)}")
+                  raise SystemExit(0)
+              print(f"attempt={attempt} mismatches={mismatches[:5]}")
+              if attempt < 6:
+                  time.sleep(20)
+          raise SystemExit(f"Public/Camo readback failed after retries: {mismatches}")
+          PY

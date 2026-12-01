@@ -89,6 +89,7 @@ def _mock_eval_full_repo(raw_ev: dict) -> dict:
             "dimensions": dims,
             "effective_dimensions": {k: {"state": "GOOD", "source": "container_dynamic"} for k in dims},
             "assessment_track": "dynamic_full",
+            "all_dimensions_complete": True,
             "preview_stars": 5,
             "computed_candidate_stars": 5,
             "rating_mode": "pending_notary_signature",
@@ -106,6 +107,7 @@ def _mock_eval_full_repo(raw_ev: dict) -> dict:
             "secrets_and_install": {"state": "GOOD", "source": "static_source"},
         },
         "assessment_track": "static_source_only",
+        "all_dimensions_complete": False,
         "preview_stars": 3,
         "computed_candidate_stars": None,
         "rating_mode": "scoped_unrated",
@@ -476,7 +478,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
         self.assertFalse(verify_openssl_ed25519(compute_notary_v11_payload_bytes(mutated_id), RFC8032_TV1_V11_SIG_B64, RFC8032_TV1_SPKI_DER))
 
     def test_fdo_23_key_goldens_and_stage1_sync_check_history_and_orphan_cleanup(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td), with_history=True)
             res = validate_and_sync(
                 stage="pre-review",
@@ -558,7 +564,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                 self.assertEqual(sha256_hex((interop / "ratings" / "badges" / lb).read_bytes()), bsha)
 
     def test_negative_gates_empty_canon_orphan_hist_slug_preflight_conflict_and_missing_evidence(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td), with_history=True)
             interop = repo / "interop" / "redcrag"
             site = repo / "design" / "redcrag-brand-and-site"
@@ -810,7 +820,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
         self.assertTrue(find_forbidden_terms(split_svg, is_svg=True))
         split_word_only = '<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>so</tspan><tspan>cket</tspan><tspan>.dev</tspan></text></svg>'
         self.assertTrue(find_forbidden_terms(split_word_only, is_svg=True))
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td), with_history=True)
             idx_p = repo / "interop" / "redcrag" / "ratings" / "index.json"
             idx_o = json.loads(idx_p.read_text(encoding="utf-8"))
@@ -833,66 +847,744 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                     do_check=False,
                 )
 
-    def test_p1_promotion_hard_blocked_until_zero_grace_enforcement(self) -> None:
+    def test_phase33_v18_p1_attestation_mixed_index_promotion_and_all_negative_gates(self) -> None:
         import subprocess
-        with tempfile.TemporaryDirectory() as td:
+        from rating_policy_v12 import (
+            PHASE33_PROMOTION_MANIFEST_REL,
+            PHASE33_REVIEWS_REGEX,
+            PHASE33_WORKFLOW_PATHS,
+            canonical_json_bytes,
+            validate_phase33_promotion_manifest,
+        )
+
+        def _sign(priv: Path, msg: bytes) -> str:
+            with tempfile.NamedTemporaryFile(delete=False) as tf:
+                tf.write(msg)
+                ip = Path(tf.name)
+            op = Path(str(ip) + ".sig")
+            try:
+                subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(priv), "-rawin", "-in", str(ip), "-out", str(op)], check=True, capture_output=True)
+                return base64.b64encode(op.read_bytes()).decode("ascii")
+            finally:
+                ip.unlink(missing_ok=True)
+                op.unlink(missing_ok=True)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             root = Path(td)
             repo = _setup_sandbox_repo(root, with_history=False)
-            gdir = root / "pub.git"
-            subprocess.run(["git", "init", "--bare", str(gdir)], check=True, capture_output=True)
-            pub_p = root / "notary.pub.der"
-            pub_p.write_bytes(RFC8032_TV1_SPKI_DER)
-            pub_sha = notary_pubkey_spki_sha256(RFC8032_TV1_SPKI_DER)
+            interop = repo / "interop" / "redcrag"
+            site = repo / "design" / "redcrag-brand-and-site"
 
-            # Direct validator check forbids both legacy static waiver and unbuilt dynamic_edge_resolver
-            for mode in ("static_l3_with_founder_signed_waiver", "dynamic_edge_resolver"):
-                att_p = root / f"att-{mode}.json"
-                att_p.write_text(json.dumps({"p1_staleness_enforcement_mode": mode}), encoding="utf-8")
-                with self.assertRaises(PolicyError) as ctx:
+            # Copy real 3 workflows & dual constitutions into temp sandbox
+            real_wf_dir = REPO_ROOT / "interop" / "redcrag" / ".github" / "workflows"
+            for wf_rel in PHASE33_WORKFLOW_PATHS:
+                wf_name = Path(wf_rel).name
+                (interop / ".github" / "workflows" / wf_name).write_bytes((real_wf_dir / wf_name).read_bytes())
+
+            (repo / "docs" / "红岩-项目宪法-v1.7.0.md").write_bytes((REPO_ROOT / "docs" / "红岩-项目宪法-v1.7.0.md").read_bytes())
+            (repo / "docs" / "红岩-项目宪法-v1.8.0.md").write_bytes((REPO_ROOT / "docs" / "红岩-项目宪法-v1.8.0.md").read_bytes())
+            (repo / "docs" / "plans" / "2026-12-01-redcrag-v3-phase33-p1-stars-plan.md").write_text("# plan\n", encoding="utf-8")
+            (repo / "docs" / "reviews" / "2026-12-01-redcrag-v3-phase32-to-33-p1-stars-prebuild-r10.md").write_text("# r10\n", encoding="utf-8")
+
+            # Sync P0 first to capture authentic frozen-p0 record.json & fdo-header.json bytes for fzf
+            validate_and_sync(
+                stage="pre-review",
+                release_phase="p0_archive",
+                expected_pubkey_sha256="none",
+                monitoring_git_dir="none",
+                repo_root=repo,
+                interop_root=interop,
+                do_sync=True,
+                do_check=True,
+            )
+            orig_fzf_rec_bytes = (site / "projects" / "fzf" / "record.json").read_bytes()
+            orig_fzf_hdr_bytes = (site / "projects" / "fzf" / "fdo-header.json").read_bytes()
+            orig_bu_rec_bytes = (site / "projects" / "browser-use" / "record.json").read_bytes()
+            orig_bu_hdr_bytes = (site / "projects" / "browser-use" / "fdo-header.json").read_bytes()
+            orig_idx = loads_strict_json((interop / "ratings" / "index.json").read_text(encoding="utf-8"))
+            orig_fzf_rec = copy.deepcopy(orig_idx["records"][0])
+            orig_bu_rec = copy.deepcopy(orig_idx["records"][1])
+
+            # Commit all 3 workflows into a real non-shallow monitoring git repo
+            work_git = root / "mon-work"
+            work_git.mkdir()
+            subprocess.run(["git", "init", str(work_git)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work_git), "config", "user.name", "test"], check=True)
+            subprocess.run(["git", "-C", str(work_git), "config", "user.email", "t@t.local"], check=True)
+            # Build audited 6-repo p1-probe-targets.json (with real bound Camo URLs) and commit alongside 3 workflows!
+            p33_dir = repo / "reports" / "redcrag-series" / "v3-phase33-p1"
+            p33_dir.mkdir(parents=True, exist_ok=True)
+            pt_rel = "reports/redcrag-series/v3-phase33-p1/p1-probe-targets.json"
+            six_targets = [
+                ("fzf", "junegunn/fzf", "ed173e71e44b2a5fa6264ecf232a153dee6994d0"),
+                ("llm", "simonw/llm", "46f0461d9b1ea9e898cac8a1d7333ab9bc6c8f7f"),
+                ("ripgrep", "BurntSushi/ripgrep", "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"),
+                ("jq", "jqlang/jq", "5c001b18d7237cce1fdba63608732163f978dd23"),
+                ("fd", "sharkdp/fd", "c74413f5015d0f99006592321321e96521e5168b"),
+                ("uv", "astral-sh/uv", "aa1009661d93ac6ef143afe8c05897cb8335426f"),
+            ]
+            pt_obj = {
+                "schema_version": "redcrag-p1-probe-targets/1.0",
+                "site_origin": "https://joy7758.github.io/redcrag",
+                "camo_probe_doc_status": "BOUND_GITHUB_CAMO_PROBE",
+                "camo_probe_source_url": "https://github.com/joy7758/redcrag/issues/1",
+                "targets": [
+                    {
+                        "slug": sl,
+                        "repo": rp,
+                        "pinned_commit_sha": sh,
+                        "public_site_badge_url": f"https://joy7758.github.io/redcrag/ratings/badges/{sl}.svg",
+                        "active_camo_urls": [f"https://camo.githubusercontent.com/{sl}01"],
+                    }
+                    for sl, rp, sh in six_targets
+                ],
+            }
+            pt_bytes = canonical_json_bytes_pretty(pt_obj)
+            (repo / pt_rel).write_bytes(pt_bytes)
+            pt_sha = sha256_hex(pt_bytes)
+            (work_git / "ratings").mkdir(parents=True, exist_ok=True)
+            (work_git / "ratings" / "p1-probe-targets.json").write_bytes(pt_bytes)
+            for wf_rel in PHASE33_WORKFLOW_PATHS:
+                dst = work_git / wf_rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((interop / wf_rel).read_bytes())
+            subprocess.run(["git", "-C", str(work_git), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(work_git), "commit", "-m", "workflows"], check=True, capture_output=True)
+            mon_commit = subprocess.run(["git", "-C", str(work_git), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            gdir = work_git / ".git"
+
+            # Ephemeral test-only Ed25519 keypair (never production!)
+            priv_p = root / "test-priv.pem"
+            pub_p = root / "test-pub.der"
+            priv2_p = root / "wrong-priv.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_p)], check=True, capture_output=True)
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv2_p)], check=True, capture_output=True)
+            subprocess.run(["openssl", "pkey", "-in", str(priv_p), "-pubout", "-outform", "DER", "-out", str(pub_p)], check=True, capture_output=True)
+            pub_der = pub_p.read_bytes()
+            pub_sha = notary_pubkey_spki_sha256(pub_der)
+
+            # Build M1 schedule run snapshot + heartbeat artifact snapshot covering ALL 6 real Camo targets
+            run_snap_rel = "reports/redcrag-series/v3-phase33-p1/m1-schedule-run-snapshot.json"
+            hb_snap_rel = "reports/redcrag-series/v3-phase33-p1/m1-probe-heartbeat.json"
+            run_snap_obj = {
+                "id": 9001,
+                "run_attempt": 1,
+                "html_url": "https://github.com/joy7758/redcrag/actions/runs/9001",
+                "head_sha": mon_commit,
+                "path": ".github/workflows/freshness-monitor.yml",
+                "event": "schedule",
+                "head_branch": "main",
+                "repository": {"full_name": "joy7758/redcrag"},
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": "2026-12-01T10:00:00Z",
+                "updated_at": "2026-12-01T10:05:00Z",
+            }
+            hb_snap_obj = {
+                "schema_version": "redcrag-probe-heartbeat/1.0",
+                "run_id": 9001,
+                "run_attempt": 1,
+                "artifact_name": "probe-heartbeat-run-9001-attempt-1",
+                "probe_completed_at_utc": "2026-12-01T10:03:00Z",
+                "exit_code": 0,
+                "probe_branch": "p1_bootstrap_probe",
+                "per_slug_results": [
+                    {
+                        "slug": sl,
+                        "repo": rp,
+                        "pinned_commit_sha": sh,
+                        "upstream_probe_ok": True,
+                        "camo_checks": [
+                            {
+                                "camo_url": f"https://camo.githubusercontent.com/{sl}01",
+                                "expected_svg_sha256": sha256_hex(sl.encode("utf-8")),
+                                "got_svg_sha256": sha256_hex(sl.encode("utf-8")),
+                                "ok": True,
+                            }
+                        ],
+                    }
+                    for sl, rp, sh in six_targets
+                ],
+            }
+            (repo / run_snap_rel).write_bytes(canonical_json_bytes_pretty(run_snap_obj))
+            (repo / hb_snap_rel).write_bytes(canonical_json_bytes_pretty(hb_snap_obj))
+
+            # Build governance_authorization v2.0 + live_monitoring_attestation v2.0
+            v17_sha = sha256_hex((repo / "docs" / "红岩-项目宪法-v1.7.0.md").read_bytes())
+            v18_sha = sha256_hex((repo / "docs" / "红岩-项目宪法-v1.8.0.md").read_bytes())
+            gov_obj = {
+                "schema_version": "redcrag-governance-authorization/2.0",
+                "approved_by": "zhangbin",
+                "approved_at_utc": "2026-12-01T11:00:00Z",
+                "effective_status": "APPROVED_AND_EFFECTIVE",
+                "effective_scope": "GITHUB_ACTIONS_2H_CRON_6H_AUTO_STALE_AND_24H_REVOKE",
+                "authorized_cron_max_interval_hours": 2,
+                "authorized_static_stale_sla_hours": 6,
+                "governs_clauses": ["constitution-v1.7.0#L19", "constitution-v1.8.0#L19", "constitution-v1.8.0#L41"],
+                "constitution_v17_path": "docs/红岩-项目宪法-v1.7.0.md",
+                "constitution_v17_sha256": v17_sha,
+                "constitution_v18_path": "docs/红岩-项目宪法-v1.8.0.md",
+                "constitution_v18_sha256": v18_sha,
+            }
+            gov_obj["founder_ed25519_signature_b64"] = _sign(priv_p, sha256_hex(canonical_json_bytes(gov_obj)).encode("utf-8"))
+
+            wf_map = {}
+            for wf_rel in PHASE33_WORKFLOW_PATHS:
+                wsha = sha256_hex((interop / wf_rel).read_bytes())
+                wf_map[wf_rel] = {
+                    "workspace_path": f"interop/redcrag/{wf_rel}",
+                    "published_path": wf_rel,
+                    "workflow_file_sha256": wsha,
+                    "workflow_blob_at_run_commit_sha256": wsha,
+                }
+            att_obj = {
+                "signing_payload_version": "redcrag-monitoring-attestation/2.0",
+                "p1_staleness_enforcement_mode": "static_github_actions_6h_sla",
+                "workspace_workflow_path": "interop/redcrag/.github/workflows/freshness-monitor.yml",
+                "published_workflow_path": ".github/workflows/freshness-monitor.yml",
+                "workflow_file_sha256": wf_map[".github/workflows/freshness-monitor.yml"]["workflow_file_sha256"],
+                "workflow_blob_at_run_commit_sha256": wf_map[".github/workflows/freshness-monitor.yml"]["workflow_blob_at_run_commit_sha256"],
+                "workflows": wf_map,
+                "governance_authorization": gov_obj,
+                "probe_targets_path": pt_rel,
+                "probe_targets_sha256": pt_sha,
+                "github_run_snapshot_path": run_snap_rel,
+                "github_run_snapshot_sha256": sha256_hex((repo / run_snap_rel).read_bytes()),
+                "first_green_run_id": 9001,
+                "first_green_run_attempt": 1,
+                "first_green_run_url": "https://github.com/joy7758/redcrag/actions/runs/9001",
+                "first_green_run_commit_sha": mon_commit,
+                "attested_at_utc": "2026-12-01T12:00:00Z",
+                "probe_heartbeat_artifact": {
+                    "artifact_name": "probe-heartbeat-run-9001-attempt-1",
+                    "artifact_id": 55501,
+                    "snapshot_path": hb_snap_rel,
+                    "artifact_sha256": sha256_hex((repo / hb_snap_rel).read_bytes()),
+                },
+                "revocation_sla_hours": 24,
+                "camo_readback_capability": {
+                    "readback_enabled": True,
+                    "verify_svg_sha256": True,
+                    "retry_budget_attempts": 3,
+                    "runbook_path": "interop/redcrag/PROTOCOL.md",
+                },
+            }
+            att_obj["notary_signature_b64"] = _sign(priv_p, sha256_hex(canonical_json_bytes(att_obj)).encode("utf-8"))
+            att_p = root / "live-att.json"
+            att_p.write_bytes(canonical_json_bytes_pretty(att_obj))
+
+            # Positive validate_live_monitoring_attestation
+            validate_live_monitoring_attestation(
+                att_obj, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha
+            )
+
+            # Negative gates on live_monitoring_attestation:
+            # (a) legacy v1.5 waiver / mode rejected
+            for bad_mode in ("static_l3_with_founder_signed_waiver", "dynamic_edge_resolver"):
+                bad_a = copy.deepcopy(att_obj)
+                bad_a["p1_staleness_enforcement_mode"] = bad_mode
+                with self.assertRaises(PolicyError, msg=bad_mode):
+                    validate_live_monitoring_attestation(bad_a, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+            bad_waiv = copy.deepcopy(att_obj)
+            bad_waiv["constitutional_waiver"] = {"authorized_static_stale_sla_hours": 24}
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_waiv, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (b) sla_hrs > 6 rejected
+            bad_sla = copy.deepcopy(att_obj)
+            bad_sla["governance_authorization"]["authorized_static_stale_sla_hours"] = 7
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_sla, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (c) workflow_dispatch snapshot event rejected
+            bad_ev_snap = copy.deepcopy(run_snap_obj)
+            bad_ev_snap["event"] = "workflow_dispatch"
+            bad_ev_rel = "reports/redcrag-series/v3-phase33-p1/bad-dispatch.json"
+            (repo / bad_ev_rel).write_bytes(canonical_json_bytes_pretty(bad_ev_snap))
+            bad_ev_att = copy.deepcopy(att_obj)
+            bad_ev_att["github_run_snapshot_path"] = bad_ev_rel
+            bad_ev_att["github_run_snapshot_sha256"] = sha256_hex((repo / bad_ev_rel).read_bytes())
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_ev_att, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (d) snapshot age > 12h rejected
+            bad_age = copy.deepcopy(att_obj)
+            bad_age["attested_at_utc"] = "2026-12-02T02:00:00Z"
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_age, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (e) missing/mismatched v1.8.0 constitution SHA rejected
+            bad_c18 = copy.deepcopy(att_obj)
+            bad_c18["governance_authorization"]["constitution_v18_sha256"] = "0" * 64
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_c18, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (f) Structural YAML parser gates: cron > 2h, commented fake cron, dual schedule max > 2h, job-level write perm, raw inputs in run:
+            from rating_policy_v12 import _validate_three_workflows_content
+            real_fm = (interop / ".github/workflows/freshness-monitor.yml").read_text(encoding="utf-8")
+            real_dg = (interop / ".github/workflows/apply-stale-downgrade.yml").read_text(encoding="utf-8")
+            real_dl = (interop / ".github/workflows/deploy-l3-pages.yml").read_text(encoding="utf-8")
+            for wf_case, fm_t, dg_t, dl_t in (
+                ("cron_6h", real_fm.replace("17 */2 * * *", "17 */6 * * *"), real_dg, real_dl),
+                ("commented_cron_trick", real_fm.replace('cron: "17 */2 * * *"', '# cron: "17 */2 * * *"\n    - cron: "17 */6 * * *"'), real_dg, real_dl),
+                ("dual_cron_max_6h", real_fm.replace('- cron: "17 */2 * * *"', '- cron: "17 */2 * * *"\n    - cron: "17 */6 * * *"'), real_dg, real_dl),
+                ("fm_missing_workflow_dispatch", real_fm.replace("  workflow_dispatch:\n", ""), real_dg, real_dl),
+                ("job_write_perm", real_fm.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n    permissions:\n      pages: write"), real_dg, real_dl),
+                ("dg_extra_top_issues_write", real_fm, real_dg.replace("actions: read", "actions: read\n  issues: write"), real_dl),
+                ("dg_second_trigger_wf", real_fm, real_dg.replace('workflows: ["RedCrag Freshness Monitor"]', 'workflows: ["RedCrag Freshness Monitor", "Other Workflow"]'), real_dl),
+                ("dl_job_issues_write", real_fm, real_dg, real_dl.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      pages: write\n      id-token: write\n      issues: write")),
+                ("raw_inputs_in_run", real_fm, real_dg, real_dl.replace("L3_DEPLOY_VERIFIED", "${{ inputs.gh_pages_commit_sha }}")),
+            ):
+                with self.assertRaises(PolicyError, msg=wf_case):
+                    _validate_three_workflows_content(fm_t, dg_t, dl_t, max_cron_hours=2)
+
+            # (f2) Heartbeat negative gates: p1_live_probe instead of p1_bootstrap_probe & origin badge URL instead of camo.githubusercontent.com
+            for hb_case, mut in (
+                ("wrong_probe_branch", lambda h: h.update({"probe_branch": "p1_live_probe"})),
+                ("origin_as_camo", lambda h: h["per_slug_results"][0]["camo_checks"][0].update({"camo_url": "https://joy7758.github.io/redcrag/ratings/badges/fzf.svg"})),
+                ("missing_6th_target", lambda h: h["per_slug_results"].pop()),
+            ):
+                bad_hb = copy.deepcopy(hb_snap_obj)
+                mut(bad_hb)
+                bad_hb_rel = f"reports/redcrag-series/v3-phase33-p1/bad-hb-{hb_case}.json"
+                (repo / bad_hb_rel).write_bytes(canonical_json_bytes_pretty(bad_hb))
+                bad_att_hb = copy.deepcopy(att_obj)
+                bad_att_hb["probe_heartbeat_artifact"]["snapshot_path"] = bad_hb_rel
+                bad_att_hb["probe_heartbeat_artifact"]["artifact_sha256"] = sha256_hex((repo / bad_hb_rel).read_bytes())
+                with self.assertRaises(PolicyError, msg=hb_case):
+                    validate_live_monitoring_attestation(bad_att_hb, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # (g) wrong signing key on outer attestation rejected
+            bad_sig = copy.deepcopy(att_obj)
+            u_sig = {k: v for k, v in bad_sig.items() if k != "notary_signature_b64"}
+            bad_sig["notary_signature_b64"] = _sign(priv2_p, sha256_hex(canonical_json_bytes(u_sig)).encode("utf-8"))
+            with self.assertRaises(PolicyError):
+                validate_live_monitoring_attestation(bad_sig, repo_root=repo, interop_root=interop, monitoring_git_dir=gdir, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # Promote fzf to P1 rated while keeping browser-use unpromoted (mixed index!) + promoted_p0_snapshot history
+            new_fzf = copy.deepcopy(orig_fzf_rec)
+            new_fzf["id"] = "rc-2026-12-fzf-p1-ed173e7"
+            new_fzf["supersedes_record_id"] = orig_fzf_rec["id"]
+            new_fzf["rating_mode"] = "rated"
+            new_fzf["official_stars"] = 5
+            new_fzf["initial_monitoring_policy"] = "p1_live_monitored"
+            new_fzf["freshness_state"] = "live_monitored"
+            new_fzf["notary_attestation"] = {"status": "verified_official_ed25519"}
+            new_fzf["lifecycle_overlay"].update({
+                "operational_state": "live_monitored",
+                "public_site_badge_url": "https://joy7758.github.io/redcrag/ratings/badges/fzf.svg",
+                "public_site_page_url": "https://joy7758.github.io/redcrag/projects/fzf/",
+                "camo_purge_urls": ["https://camo.githubusercontent.com/fzf01"],
+            })
+            new_fzf.pop("pending_signing_payload_sha256", None)
+            new_fzf["signing_payload_version"] = "redcrag-rating-notary/1.1"
+            ncsha, _ = compute_record_canonical_digests(new_fzf)
+            new_fzf["canonical_record_sha256"] = ncsha
+            new_fzf["notary_signature_b64"] = _sign(priv_p, compute_notary_v11_payload_bytes(new_fzf))
+
+            p1_idx = {
+                "schema_version": "redcrag-ratings-index/2.0",
+                "protocol_version": "redcrag-protocol/1.3",
+                "release_phase": "p1_live_monitored",
+                "updated_at": "2026-12-01",
+                "transparency_ledger": {
+                    "batch_id": "phase33-m2",
+                    "audited_repos_total": 2,
+                    "complete_4_of_4_pending_notary": 0,
+                    "scoped_unrated_count": 1,
+                    "official_rated_count": 1,
+                    "external_submissions_total": 0,
+                    "self_control_can_self_approve": False,
+                    "note_zh": "P1 首批正式挂星混合索引。",
+                },
+                "historical_records": [
+                    {
+                        "record": orig_fzf_rec,
+                        "archive_meta": {
+                            "original_release_phase": "p0_archive",
+                            "archive_status": "promoted_p0_snapshot",
+                            "archived_at": "2026-12-01T12:00:00Z",
+                            "superseded_by_record_id": "rc-2026-12-fzf-p1-ed173e7",
+                        },
+                    }
+                ],
+                "records": [new_fzf, orig_bu_rec],
+            }
+            (interop / "ratings" / "index.json").write_bytes(canonical_json_bytes_pretty(p1_idx))
+            (interop / "ratings" / "published-camo-inventory.json").write_bytes(
+                canonical_json_bytes_pretty({
+                    "schema_version": "redcrag-camo-inventory/2.0",
+                    "site_origin": "https://joy7758.github.io/redcrag",
+                    "entries": {
+                        "fzf": {
+                            "id": "rc-2026-12-fzf-p1-ed173e7",
+                            "badge_dest_rel_path": "ratings/badges/fzf.svg",
+                            "page_dest_rel_path": "projects/fzf/index.html",
+                            "active_camo_urls": ["https://camo.githubusercontent.com/fzf01"],
+                        }
+                    },
+                    "historical_entries": {},
+                })
+            )
+
+            # Create minimal prework-frozen-archive + signed phase33-promotion-manifest.json
+            pre_dir = repo / "reports" / "redcrag-series" / "batch-03-ratings"
+            pre_dir.mkdir(parents=True, exist_ok=True)
+            p31_att_rel = "reports/redcrag-series/v3-phase31/release-attestation.json"
+            p31_att_obj = {
+                "targets": {
+                    "gh_pages_site": {
+                        "files": {
+                            "projects/fzf/record.json": {"sha256": sha256_hex(orig_fzf_rec_bytes)},
+                            "projects/fzf/fdo-header.json": {"sha256": sha256_hex(orig_fzf_hdr_bytes)},
+                            "projects/browser-use/record.json": {"sha256": sha256_hex(orig_bu_rec_bytes)},
+                            "projects/browser-use/fdo-header.json": {"sha256": sha256_hex(orig_bu_hdr_bytes)},
+                        }
+                    },
+                    "github_main_repo": {
+                        "files": {
+                            "ratings/projects/fzf/record.json": {"sha256": sha256_hex(orig_fzf_rec_bytes)},
+                            "ratings/projects/fzf/fdo-header.json": {"sha256": sha256_hex(orig_fzf_hdr_bytes)},
+                            "ratings/projects/browser-use/record.json": {"sha256": sha256_hex(orig_bu_rec_bytes)},
+                            "ratings/projects/browser-use/fdo-header.json": {"sha256": sha256_hex(orig_bu_hdr_bytes)},
+                        }
+                    },
+                }
+            }
+            (repo / p31_att_rel).write_bytes(canonical_json_bytes_pretty(p31_att_obj))
+            exact_files = {}
+            for pref in ("reports/redcrag-series/batch-01-ratings/", "reports/redcrag-series/v3-phase31/"):
+                for p in sorted((repo / pref).rglob("*")):
+                    if p.is_file():
+                        exact_files[p.relative_to(repo).as_posix()] = sha256_hex(p.read_bytes())
+            plan_rel = "docs/plans/2026-12-01-redcrag-v3-phase33-p1-stars-plan.md"
+            (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / plan_rel).write_text("# Phase 3.3 Plan v3.7\n", encoding="utf-8")
+            prebuild_rel = "docs/reviews/2026-12-01-redcrag-v3-phase32-to-33-p1-stars-prebuild-r10.md"
+            (repo / prebuild_rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / prebuild_rel).write_text(
+                "# RedCrag Phase 3.3 Pre-Build Receipt r10\n\n"
+                "- **审查阶段**: `pre-build`\n"
+                "- **最终判定**: `PASS`\n"
+                "- **送审制作方**: `Antigravity` (`can_self_approve = false`)\n\n"
+                "## 送审对象与指纹绑定\n\n"
+                "| 文件路径 | SHA-256 |\n"
+                "| --- | --- |\n"
+                f"| `docs/红岩-项目宪法-v1.8.0.md` | `{v18_sha}` |\n"
+                f"| `{plan_rel}` | `{sha256_hex((repo / plan_rel).read_bytes())}` |\n\n"
+                "## 各引擎结果汇总\n\n"
+                "| 引擎 | 运行形态（只读） | 状态 | 耗时 (s) | 退出码 | 说明 |\n"
+                "| --- | --- | --- | --- | --- | --- |\n"
+                "| WorkBuddy | CLI | `PASS` | 10.0 | `0` | ok |\n"
+                "| Cursor | CLI | `PASS` | 10.0 | `0` | ok |\n"
+                "| Codex | CLI | `PASS` | 10.0 | `0` | ok |\n",
+                encoding="utf-8",
+            )
+            rev_map = {}
+            for p in sorted((repo / "docs" / "reviews").rglob("*")):
+                if p.is_file():
+                    rel_p = p.relative_to(repo).as_posix()
+                    rev_map[sha256_hex(rel_p.encode("utf-8"))] = sha256_hex(p.read_bytes())
+            pre_obj = {
+                "phase31_attestation_path": p31_att_rel,
+                "phase31_attestation_sha256": sha256_hex((repo / p31_att_rel).read_bytes()),
+                "protected_exact_prefixes": ["reports/redcrag-series/batch-01-ratings/", "reports/redcrag-series/v3-phase31/"],
+                "protected_exact_files": exact_files,
+                "protected_append_only_prefix": "docs/reviews/",
+                "protected_append_only_count": len(rev_map),
+                "protected_append_only_path_sha256_map": rev_map,
+                "protected_append_only_allowed_new_regex": r"^docs/reviews/2026-11-30-redcrag-v3-phase32-.*\.md$",
+                "protected_lock_and_plan_files": {"docs/红岩-项目宪法-v1.7.0.md": v17_sha},
+                "retained_15_repos": {
+                    "records": [
+                        {"slug": "fzf", "id": orig_fzf_rec["id"], "repo": orig_fzf_rec["repo"], "commit_sha": orig_fzf_rec["commit_sha"], "canonical_record_sha256": orig_fzf_rec["canonical_record_sha256"]},
+                        {"slug": "browser-use", "id": orig_bu_rec["id"], "repo": orig_bu_rec["repo"], "commit_sha": orig_bu_rec["commit_sha"], "canonical_record_sha256": orig_bu_rec["canonical_record_sha256"]},
+                    ],
+                    "gh_pages_site_files": {
+                        "projects/fzf/record.json": sha256_hex(orig_fzf_rec_bytes),
+                        "projects/fzf/fdo-header.json": sha256_hex(orig_fzf_hdr_bytes),
+                        "projects/browser-use/record.json": sha256_hex(orig_bu_rec_bytes),
+                        "projects/browser-use/fdo-header.json": sha256_hex(orig_bu_hdr_bytes),
+                    },
+                    "github_main_repo_files": {
+                        "ratings/projects/fzf/record.json": sha256_hex(orig_fzf_rec_bytes),
+                        "ratings/projects/fzf/fdo-header.json": sha256_hex(orig_fzf_hdr_bytes),
+                        "ratings/projects/browser-use/record.json": sha256_hex(orig_bu_rec_bytes),
+                        "ratings/projects/browser-use/fdo-header.json": sha256_hex(orig_bu_hdr_bytes),
+                    },
+                },
+            }
+            (repo / PREWORK_ARCHIVE_REL).write_bytes(canonical_json_bytes_pretty(pre_obj))
+
+            # Negative P0-1: M2 inventory missing origin, missing promoted slug, empty Camo URLs, OR mismatched Camo URL MUST ALL fail closed!
+            for bad_inv_name, bad_inv_obj, p_slugs in (
+                (
+                    "mismatched_camo",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "site_origin": "https://joy7758.github.io/redcrag", "entries": {"fzf": {"active_camo_urls": ["https://camo.githubusercontent.com/different-url"]}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+                (
+                    "missing_site_origin",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "entries": {"fzf": {"active_camo_urls": ["https://camo.githubusercontent.com/fzf01"]}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+                (
+                    "empty_active_camo",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "site_origin": "https://joy7758.github.io/redcrag", "entries": {"fzf": {"active_camo_urls": []}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+                (
+                    "trailing_slash_origin_mismatch",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "site_origin": "https://joy7758.github.io/redcrag/", "entries": {"fzf": {"active_camo_urls": ["https://camo.githubusercontent.com/fzf01"]}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+                (
+                    "dict_instead_of_list_camo",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "site_origin": "https://joy7758.github.io/redcrag", "entries": {"fzf": {"active_camo_urls": {"https://camo.githubusercontent.com/fzf01": False}}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+                (
+                    "missing_promoted_slug",
+                    {"schema_version": "redcrag-camo-inventory/2.0", "site_origin": "https://joy7758.github.io/redcrag", "entries": {"llm": {"active_camo_urls": ["https://camo.githubusercontent.com/llm01"]}}, "historical_entries": {}},
+                    {"fzf"},
+                ),
+            ):
+                with self.assertRaises(PolicyError, msg=bad_inv_name):
                     validate_live_monitoring_attestation(
-                        {"p1_staleness_enforcement_mode": mode},
+                        att_obj,
                         repo_root=repo,
-                        interop_root=repo / "interop" / "redcrag",
+                        interop_root=interop,
                         monitoring_git_dir=gdir,
-                        pub_der=RFC8032_TV1_SPKI_DER,
+                        pub_der=pub_der,
                         expected_pubkey_sha256=pub_sha,
+                        inventory=bad_inv_obj,
+                        promoted_slugs=p_slugs,
                     )
-                self.assertIn("P1_PROMOTION_BLOCKED_UNTIL_ZERO_GRACE_ENFORCEMENT", str(ctx.exception))
 
-            # Stage 1 entrypoint validate_and_sync & render_badge_svg also hard-block p1_live_monitored
-            idx_p = repo / "interop" / "redcrag" / "ratings" / "index.json"
-            idx_o = json.loads(idx_p.read_text(encoding="utf-8"))
-            idx_o["release_phase"] = "p1_live_monitored"
-            idx_p.write_bytes(canonical_json_bytes_pretty(idx_o))
-            att_p = root / "att-static_l3_with_founder_signed_waiver.json"
-            with self.assertRaises(PolicyError) as ctx_vs:
-                validate_and_sync(
+            # Distinct M1 post-build 3/3 PASS review receipt bound in signed promotion manifest (FULL formal M1 deliverable set!)
+            m1_script_paths = [
+                "interop/redcrag/scripts/rating_policy_v12.py",
+                "interop/redcrag/scripts/validate_and_sync_ratings.py",
+                "interop/redcrag/scripts/check_freshness.py",
+                "interop/redcrag/scripts/apply_stale_downgrade.py",
+                "interop/redcrag/scripts/render_badge.py",
+                "interop/redcrag/scripts/render_project_page.py",
+                "interop/redcrag/scripts/export_signing_payloads.py",
+                "interop/redcrag/scripts/isolated_container_audit.py",
+                "interop/redcrag/scripts/run_phase33_container_audits.py",
+                "scripts/redcrag_l3_verify_and_stage.py",
+            ]
+            for sp_rel in m1_script_paths:
+                sp_dst = repo / sp_rel
+                if not sp_dst.exists():
+                    sp_dst.parent.mkdir(parents=True, exist_ok=True)
+                    sp_dst.write_text(f"# stub {sp_rel}\n", encoding="utf-8")
+            m1_bound_paths = [
+                "docs/红岩-项目宪法-v1.7.0.md",
+                "docs/红岩-项目宪法-v1.8.0.md",
+                plan_rel,
+                prebuild_rel,
+                "interop/redcrag/PROTOCOL.md",
+                "interop/redcrag/.github/workflows/freshness-monitor.yml",
+                "interop/redcrag/.github/workflows/apply-stale-downgrade.yml",
+                "interop/redcrag/.github/workflows/deploy-l3-pages.yml",
+                *m1_script_paths,
+                "design/redcrag-brand-and-site/site-deploy-manifest.json",
+                pt_rel,
+            ]
+            art_rows_md = "\n".join(
+                f"| `{p}` | `{sha256_hex((repo / p).read_bytes())}` |" for p in m1_bound_paths
+            )
+            m1_rcpt_rel = "docs/reviews/2026-12-01-redcrag-v3-phase32-to-33-m1-postbuild-r3.md"
+            valid_m1_md = (
+                "# RedCrag M1 Post-Build Three-Party Receipt\n\n"
+                "- **审查阶段**: `post-build`\n"
+                "- **最终判定**: `PASS`\n"
+                "- **送审制作方**: `Antigravity` (`can_self_approve = false`)\n\n"
+                "## 送审对象与指纹绑定\n\n"
+                "| 文件路径 | SHA-256 |\n"
+                "| --- | --- |\n"
+                f"{art_rows_md}\n\n"
+                "## 各引擎结果汇总\n\n"
+                "| 引擎 | 运行形态（只读） | 状态 | 耗时 (s) | 退出码 | 说明 |\n"
+                "| --- | --- | --- | --- | --- | --- |\n"
+                "| WorkBuddy | CLI | `PASS` | 10.0 | `0` | ok |\n"
+                "| Cursor | CLI | `PASS` | 10.0 | `0` | ok |\n"
+                "| Codex | CLI | `PASS` | 10.0 | `0` | ok |\n"
+            )
+            (repo / m1_rcpt_rel).write_text(valid_m1_md, encoding="utf-8")
+            m1_rcpt_sha = sha256_hex((repo / m1_rcpt_rel).read_bytes())
+
+            pm_obj = {
+                "schema_version": "redcrag-phase33-promotion-manifest/1.0",
+                "approved_by": "zhangbin",
+                "approved_at_utc": "2026-12-01T12:00:00Z",
+                "prework_frozen_archive_path": PREWORK_ARCHIVE_REL,
+                "prework_frozen_archive_sha256": sha256_hex((repo / PREWORK_ARCHIVE_REL).read_bytes()),
+                "constitution_v17_path": "docs/红岩-项目宪法-v1.7.0.md",
+                "constitution_v17_sha256": v17_sha,
+                "constitution_v18_path": "docs/红岩-项目宪法-v1.8.0.md",
+                "constitution_v18_sha256": v18_sha,
+                "extended_reviews_regex": PHASE33_REVIEWS_REGEX,
+                "m1_postbuild_receipt_path": m1_rcpt_rel,
+                "m1_postbuild_receipt_sha256": m1_rcpt_sha,
+                "promoted_slugs": ["fzf"],
+                "promotions": {
+                    "fzf": {
+                        "repo": orig_fzf_rec["repo"],
+                        "pinned_commit_sha": orig_fzf_rec["commit_sha"],
+                        "old_p0_id": orig_fzf_rec["id"],
+                        "old_canonical_record_sha256": orig_fzf_rec["canonical_record_sha256"],
+                        "old_record_json_sha256": sha256_hex(orig_fzf_rec_bytes),
+                        "old_fdo_header_json_sha256": sha256_hex(orig_fzf_hdr_bytes),
+                        "new_p1_id": "rc-2026-12-fzf-p1-ed173e7",
+                        "container_evidence_path": "reports/redcrag-series/batch-01-ratings/container-evidence/fzf.json",
+                        "container_evidence_sha256": sha256_hex((repo / "reports/redcrag-series/batch-01-ratings/container-evidence/fzf.json").read_bytes()),
+                    }
+                },
+            }
+            pm_obj["founder_ed25519_signature_b64"] = _sign(priv_p, sha256_hex(canonical_json_bytes(pm_obj)).encode("utf-8"))
+            pm_path = repo / PHASE33_PROMOTION_MANIFEST_REL
+            pm_path.write_bytes(canonical_json_bytes_pretty(pm_obj))
+
+            # Negative P0-1: Forged or incomplete M1 receipt (missing prebuild receipt, missing M1 script, missing manifest, Codex BLOCK, wrong workflow SHA) MUST fail closed!
+            for bad_m1_case, bad_m1_txt in (
+                ("stub_receipt", "# M1\n- **审查阶段**: `post-build`\n- **最终判定**: `PASS`\n"),
+                ("codex_block", valid_m1_md.replace("| Codex | CLI | `PASS` | 10.0 | `0` | ok |", "| Codex | CLI | `BLOCK` | 10.0 | `0` | fail |")),
+                ("wrong_wf_sha", valid_m1_md.replace(sha256_hex((repo / "interop/redcrag/.github/workflows/deploy-l3-pages.yml").read_bytes()), "0" * 64)),
+                ("missing_prebuild_receipt", "\n".join(ln for ln in valid_m1_md.splitlines() if prebuild_rel not in ln) + "\n"),
+                ("missing_m1_script", "\n".join(ln for ln in valid_m1_md.splitlines() if "apply_stale_downgrade.py" not in ln) + "\n"),
+                ("missing_site_manifest", "\n".join(ln for ln in valid_m1_md.splitlines() if "site-deploy-manifest.json" not in ln) + "\n"),
+            ):
+                bad_rcpt_rel = f"docs/reviews/2026-12-01-redcrag-v3-phase32-bad-{bad_m1_case}.md"
+                (repo / bad_rcpt_rel).write_text(bad_m1_txt, encoding="utf-8")
+                pm_bad_m1 = copy.deepcopy(pm_obj)
+                pm_bad_m1.pop("founder_ed25519_signature_b64", None)
+                pm_bad_m1["m1_postbuild_receipt_path"] = bad_rcpt_rel
+                pm_bad_m1["m1_postbuild_receipt_sha256"] = sha256_hex((repo / bad_rcpt_rel).read_bytes())
+                pm_bad_m1["founder_ed25519_signature_b64"] = _sign(priv_p, sha256_hex(canonical_json_bytes(pm_bad_m1)).encode("utf-8"))
+                with self.assertRaises(PolicyError, msg=bad_m1_case):
+                    validate_phase33_promotion_manifest(pm_bad_m1, repo_root=repo, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+                (repo / bad_rcpt_rel).unlink()
+
+            # Negative: missing M1 receipt OR non-canonical evidence path MUST fail closed!
+            pm_no_m1 = copy.deepcopy(pm_obj)
+            pm_no_m1.pop("m1_postbuild_receipt_path")
+            with self.assertRaises(PolicyError):
+                validate_phase33_promotion_manifest(pm_no_m1, repo_root=repo, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+            pm_bad_evp = copy.deepcopy(pm_obj)
+            pm_bad_evp["promotions"]["fzf"]["container_evidence_path"] = "reports/redcrag-series/v3-phase33-p1/container-evidence/fzf.json"
+            with self.assertRaises(PolicyError):
+                validate_phase33_promotion_manifest(pm_bad_evp, repo_root=repo, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # Negative: |P| == 0 empty promoted_slugs MUST fail closed!
+            pm_empty = copy.deepcopy(pm_obj)
+            pm_empty["promoted_slugs"] = []
+            pm_empty["promotions"] = {}
+            with self.assertRaises(PolicyError):
+                validate_phase33_promotion_manifest(pm_empty, repo_root=repo, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # Negative: non-whitelisted slug ("browser-use") MUST fail closed!
+            pm_bad_slug = copy.deepcopy(pm_obj)
+            pm_bad_slug["promoted_slugs"] = ["browser-use"]
+            with self.assertRaises(PolicyError):
+                validate_phase33_promotion_manifest(pm_bad_slug, repo_root=repo, pub_der=pub_der, expected_pubkey_sha256=pub_sha)
+
+            # Stage 1 full P1 mixed-index sync + check (without batch03 candidates file in this micro-sandbox -> test prework + dual frozen-p0 + 23-key history header!)
+            # Also copy minimal required p32 files so _is_batch03_workspace paths exist
+            (repo / "docs/plans/2026-11-30-redcrag-v3-phase32-scanner-and-batch03-plan.md").write_text("# p32\n", encoding="utf-8")
+            (repo / "docs/reviews/2026-11-30-redcrag-v3-phase32-prebuild-r7.md").write_text("# r7\n", encoding="utf-8")
+            (repo / "reports/redcrag-series/batch-03-ratings/batch-03-audit-report.md").write_text("# b3\n", encoding="utf-8")
+            (repo / "reports/redcrag-series/batch-03-ratings/batch-03-candidates.json").write_text('{"candidates":[]}\n', encoding="utf-8")
+            # Ensure verify_batch03_candidate_reconciliation only enforces when candidates file exists: patch _is_batch03_workspace False for candidates-missing micro-repo OR test with mock!
+            with patch("validate_and_sync_ratings.verify_batch03_candidate_reconciliation", return_value={"skipped": 1}):
+                res_p1 = validate_and_sync(
                     stage="pre-review",
                     release_phase="p1_live_monitored",
                     expected_pubkey_sha256=pub_sha,
                     monitoring_git_dir=str(gdir),
                     notary_pubkey_der=pub_p,
                     live_monitoring_attestation=att_p,
+                    promotion_manifest=pm_path,
                     repo_root=repo,
-                    interop_root=repo / "interop" / "redcrag",
-                    do_sync=False,
-                    do_check=False,
+                    interop_root=interop,
+                    do_sync=True,
+                    do_check=True,
                 )
-            self.assertIn("P1_PROMOTION_BLOCKED_UNTIL_ZERO_GRACE_ENFORCEMENT", str(ctx_vs.exception))
+            self.assertEqual(res_p1["release_phase"], "p1_live_monitored")
+            self.assertEqual(res_p1["record_count"], 2)
+            self.assertEqual(res_p1["historical_record_count"], 1)
 
-            rec = idx_o["records"][0]
-            with self.assertRaises(PolicyError) as ctx_rb:
-                render_badge.render_badge_svg(
-                    rec,
+            # Verify strict 23-key history fdo-header.json AND verbatim dual-target frozen-p0-{record,fdo-header}.json!
+            hist_hdr = loads_strict_json((site / "projects/fzf/history/fzf-ed173e7/fdo-header.json").read_text(encoding="utf-8"))
+            self.assertEqual(frozenset(hist_hdr.keys()), FDO_HEADER_REQUIRED_KEYS)
+            self.assertEqual((site / "projects/fzf/history/fzf-ed173e7/frozen-p0-record.json").read_bytes(), orig_fzf_rec_bytes)
+            self.assertEqual((site / "projects/fzf/history/fzf-ed173e7/frozen-p0-fdo-header.json").read_bytes(), orig_fzf_hdr_bytes)
+            self.assertEqual((interop / "ratings/projects/fzf/history/fzf-ed173e7/frozen-p0-record.json").read_bytes(), orig_fzf_rec_bytes)
+            self.assertEqual((interop / "ratings/projects/fzf/history/fzf-ed173e7/frozen-p0-fdo-header.json").read_bytes(), orig_fzf_hdr_bytes)
+            # Unpromoted browser-use bytes 100% verbatim unchanged!
+            self.assertEqual((site / "projects/browser-use/record.json").read_bytes(), orig_bu_rec_bytes)
+            self.assertEqual((site / "projects/browser-use/fdo-header.json").read_bytes(), orig_bu_hdr_bytes)
+            # Active fzf badge renders 6h Monitor + 5 stars!
+            fzf_svg = (site / "ratings/badges/fzf.svg").read_text(encoding="utf-8")
+            self.assertIn("6h Monitor", fzf_svg)
+            self.assertIn("★★★★★ 5/5", fzf_svg)
+
+            # Non-self-referential required_review_artifact_paths excludes current receipt being verified!
+            manifest = loads_strict_json((site / "site-deploy-manifest.json").read_text(encoding="utf-8"))
+            cur_rcpt_rel = "docs/reviews/2026-12-01-redcrag-v3-phase33-m2-postbuild-r1.md"
+            req_p1 = required_review_artifact_paths(
+                repo,
+                manifest,
+                p1_idx["records"],
+                historical_records=p1_idx["historical_records"],
+                release_phase="p1_live_monitored",
+                promotion_manifest=pm_obj,
+                promotion_manifest_rel=PHASE33_PROMOTION_MANIFEST_REL,
+                live_att=att_obj,
+                exclude_relpaths={cur_rcpt_rel},
+            )
+            self.assertNotIn(cur_rcpt_rel, req_p1)
+            self.assertIn(m1_rcpt_rel, req_p1)
+            self.assertIn(pt_rel, req_p1)
+            self.assertIn(PHASE33_PROMOTION_MANIFEST_REL, req_p1)
+            # M1 receipt cannot be self-identical to the M2 receipt being verified
+            with self.assertRaises(PolicyError):
+                required_review_artifact_paths(
+                    repo,
+                    manifest,
+                    p1_idx["records"],
+                    historical_records=p1_idx["historical_records"],
+                    release_phase="p1_live_monitored",
+                    promotion_manifest=pm_obj,
+                    promotion_manifest_rel=PHASE33_PROMOTION_MANIFEST_REL,
+                    live_att=att_obj,
+                    exclude_relpaths={m1_rcpt_rel},
+                )
+            self.assertIn(run_snap_rel, req_p1)
+            self.assertIn(hb_snap_rel, req_p1)
+            self.assertIn("docs/红岩-项目宪法-v1.8.0.md", req_p1)
+
+            # Legacy notary/1.0 signature on current rated record MUST be rejected!
+            bad_v10_rec = copy.deepcopy(new_fzf)
+            bad_v10_rec["signing_payload_version"] = "redcrag-rating-notary/1.0"
+            bad_v10_rec["notary_signature_b64"] = _sign(priv_p, bad_v10_rec["canonical_record_sha256"].encode("utf-8"))
+            with self.assertRaises(PolicyError):
+                validate_record_policy_and_lifecycle(
+                    bad_v10_rec,
                     release_phase="p1_live_monitored",
                     expected_pubkey_sha256=pub_sha,
                     monitoring_git_dir=str(gdir),
-                    pub_der=RFC8032_TV1_SPKI_DER,
-                    live_attestation={"p1_staleness_enforcement_mode": "static_l3_with_founder_signed_waiver"},
                     repo_root=repo,
-                    interop_root=repo / "interop" / "redcrag",
+                    interop_root=interop,
+                    pub_der=pub_der,
+                    inventory=loads_strict_json((interop / "ratings/published-camo-inventory.json").read_text(encoding="utf-8")),
+                    allow_legacy_notary_v10=False,
                 )
-            self.assertIn("P1_PROMOTION_BLOCKED_UNTIL_ZERO_GRACE_ENFORCEMENT", str(ctx_rb.exception))
 
     def test_resolve_evidence_relpath_unified_and_cross_batch_sync(self) -> None:
         self.assertEqual(
@@ -909,7 +1601,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             with self.assertRaises(PolicyError):
                 resolve_evidence_relpath({"id": "fzf-ed173e7", "slug": "fzf", "evidence_relpath": bad_ev})
 
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td), with_history=True)
             b3_ev = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "evidence" / "fzf.json"
             b3_hist = repo / "reports" / "redcrag-series" / "batch-03-ratings" / "evidence" / "history" / "browser-use-456ff15.json"
@@ -944,7 +1640,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             self.assertIn("reports/redcrag-series/batch-03-ratings/evidence/history/browser-use-456ff15.json", req)
 
     def test_layered_derived_files_determinism_history_archive_meta_and_cleanroom_zipbomb(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td), with_history=True)
             validate_and_sync(
                 stage="pre-review",
@@ -1061,7 +1761,11 @@ class TestValidateAndSyncRatings(unittest.TestCase):
                 _csv_safe_cell(bad_ctl)
 
         # Reject non-ISO lifecycle_overlay.updated_at_utc in p0_archive
-        with tempfile.TemporaryDirectory() as td, patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("validate_and_sync_ratings.evaluate_full_repo_evidence", side_effect=_mock_eval_full_repo),
+            patch("isolated_container_audit.score_container_evidence", side_effect=_mock_eval_full_repo),
+        ):
             repo = _setup_sandbox_repo(Path(td))
             idx_obj = loads_strict_json((repo / "interop" / "redcrag" / "ratings" / "index.json").read_text(encoding="utf-8"))
             bad_rec = loads_strict_json(json.dumps(idx_obj["records"][0]))
@@ -1730,6 +2434,61 @@ class TestValidateAndSyncRatings(unittest.TestCase):
             missing_records = copy.deepcopy(records[:-1])
             with self.assertRaisesRegex(PolicyError, "missing from active index"):
                 verify_batch03_candidate_reconciliation(repo, {"release_phase": "p0_archive", "historical_records": [], "records": missing_records}, require_candidates=True)
+
+            # P1 reconciliation: 15 retained + 85 Batch-03 = 100, replacing ONLY |P| signed whitelist pair (fzf, old_p0_id) -> (fzf, new_p1_id)
+            pre_obj = {
+                "retained_15_repos": {
+                    "records": [
+                        {"slug": "fzf", "id": "fzf-ed173e7"},
+                        {"slug": "llm", "id": "llm-46f0461"},
+                    ]
+                }
+            }
+            (repo / PREWORK_ARCHIVE_REL).write_bytes(canonical_json_bytes_pretty(pre_obj))
+            p1_records = [
+                {"id": "rc-2026-12-fzf-p1-ed173e7", "slug": "fzf", "repo": "junegunn/fzf", "commit_sha": "a" * 40, "rating_mode": "rated", "official_stars": 5},
+                {"id": "llm-46f0461", "slug": "llm", "repo": "simonw/llm", "commit_sha": "b" * 40, "rating_mode": "pending_notary_signature", "official_stars": None},
+                *records,
+            ]
+            p1_hist = [
+                {
+                    "record": {"id": "fzf-ed173e7", "slug": "fzf"},
+                    "archive_meta": {"archive_status": "promoted_p0_snapshot", "superseded_by_record_id": "rc-2026-12-fzf-p1-ed173e7"},
+                }
+            ]
+            pm_mock = {
+                "promoted_slugs": ["fzf"],
+                "promotions": {"fzf": {"old_p0_id": "fzf-ed173e7", "new_p1_id": "rc-2026-12-fzf-p1-ed173e7"}},
+            }
+            p1_res = verify_batch03_candidate_reconciliation(
+                repo,
+                {"release_phase": "p1_live_monitored", "historical_records": p1_hist, "records": p1_records},
+                require_candidates=True,
+                promotion_manifest=pm_mock,
+            )
+            self.assertEqual(p1_res["candidates_matched"], 85)
+            self.assertEqual(p1_res["total_active"], 87)
+
+            # Mutating one of the 85 Batch-03 candidates under P1 MUST still fail!
+            tampered_b3 = copy.deepcopy(p1_records)
+            tampered_b3[2]["rating_mode"] = "rated"
+            with self.assertRaises(PolicyError):
+                verify_batch03_candidate_reconciliation(
+                    repo,
+                    {"release_phase": "p1_live_monitored", "historical_records": p1_hist, "records": tampered_b3},
+                    require_candidates=True,
+                    promotion_manifest=pm_mock,
+                )
+
+            # Unauthorized extra promoted_p0_snapshot history MUST fail!
+            extra_hist = [*p1_hist, {"record": {"id": "llm-46f0461", "slug": "llm"}, "archive_meta": {"archive_status": "promoted_p0_snapshot"}}]
+            with self.assertRaises(PolicyError):
+                verify_batch03_candidate_reconciliation(
+                    repo,
+                    {"release_phase": "p1_live_monitored", "historical_records": extra_hist, "records": p1_records},
+                    require_candidates=True,
+                    promotion_manifest=pm_mock,
+                )
 
 
 if __name__ == "__main__":

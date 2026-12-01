@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import hashlib
 import html
 import http.server
+import io
 import ipaddress
 import json
 import math
@@ -28,6 +30,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -36,14 +39,33 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from rating_policy_v12 import (
+    HEARTBEAT_STATUS_VALUES,
+    P0_ALLOWED_MODES,
     PolicyError,
     SAFE_FDO_COMPONENT_RE,
+    STALE_SNAPSHOT_SOURCE_KINDS,
     canonical_json_bytes_pretty,
     loads_strict_json,
+    parse_iso8601_utc,
     read_bytes_nofollow,
     resolve_expected_artifact_from_manifest,
     sha256_hex,
+    validate_p1_probe_targets_doc,
+    validate_stale_drift_snapshot_obj,
 )
+
+SENSITIVE_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(^|/)(install|setup|uninstall|bootstrap)[^/]*$", re.IGNORECASE),
+    re.compile(r"(^|/)(setup\.py|pyproject\.toml|package\.json|package-lock\.json|Cargo\.toml|go\.mod|Makefile|Dockerfile[^/]*)$", re.IGNORECASE),
+    re.compile(r"^\.github/workflows/"),
+    re.compile(r"(^|/)README[^/]*$", re.IGNORECASE),
+    re.compile(r"(telemetry|analytics|beacon|posthog|sentry|auth|secret|credential|token)", re.IGNORECASE),
+)
+
+
+def _is_sensitive_repo_path(path_str: str) -> bool:
+    norm = str(path_str or "").strip().lstrip("/")
+    return any(p.search(norm) for p in SENSITIVE_PATH_PATTERNS)
 
 
 def parse_utc(s: str) -> dt.datetime:
@@ -94,6 +116,15 @@ def is_zero_star_revocation_svg(svg_bytes: bytes) -> bool:
     return ("STALE @" in txt) or ("REVOKED @" in txt) or ("SUPERSEDED · ARCHIVE @" in txt) or ("P0 ARCHIVE · SNAPSHOT @" in txt) or ("REVOKED · ARCHIVE @" in txt)
 
 
+def is_zero_star_archive_svg(svg_bytes: bytes) -> bool:
+    txt = svg_bytes.decode("utf-8", errors="replace")
+    if "★" in txt or "☆" in txt or "redcrag-star-filled" in txt:
+        return False
+    if 'data-star-count="' in txt and 'data-star-count="0"' not in txt:
+        return False
+    return is_zero_star_revocation_svg(svg_bytes) or ("SCOPED · UNRATED @" in txt) or ("PENDING NOTARY SIGN-OFF @" in txt)
+
+
 def _html_has_official_stars(html_bytes: bytes) -> bool:
     txt = html_bytes.decode("utf-8", errors="replace")
     return ("★" in txt) or ("☆" in txt)
@@ -141,6 +172,366 @@ def _resolve_revocation_sla_hours(attestation: dict[str, Any], *, drill: bool) -
     return parsed[0]
 
 
+def _resolve_stale_sla_hours(attestation: dict[str, Any], *, drill: bool) -> float | None:
+    """
+    Resolve Constitution v1.8.0 authorized stale SLA budget = min(6.0, authorized_static_stale_sla_hours).
+    Hard-rejects legacy v1.5 constitutional_waiver BEFORE any HTTP request.
+    """
+    live_att_inner = attestation.get("live_monitoring_attestation")
+    if (isinstance(attestation, dict) and "constitutional_waiver" in attestation) or (
+        isinstance(live_att_inner, dict) and "constitutional_waiver" in live_att_inner
+    ):
+        raise ValueError("Legacy v1.5 constitutional_waiver is forbidden under Constitution v1.8.0")
+
+    gov_candidates: list[tuple[str, Any]] = []
+    if isinstance(live_att_inner, dict) and isinstance(live_att_inner.get("governance_authorization"), dict):
+        gov = live_att_inner["governance_authorization"]
+        if "authorized_static_stale_sla_hours" in gov:
+            gov_candidates.append(("live_monitoring_attestation.governance_authorization.authorized_static_stale_sla_hours", gov["authorized_static_stale_sla_hours"]))
+    if isinstance(attestation, dict) and isinstance(attestation.get("governance_authorization"), dict):
+        gov_top = attestation["governance_authorization"]
+        if "authorized_static_stale_sla_hours" in gov_top:
+            gov_candidates.append(("governance_authorization.authorized_static_stale_sla_hours", gov_top["authorized_static_stale_sla_hours"]))
+
+    if not gov_candidates:
+        if drill and not attestation:
+            return 6.0
+        return None
+
+    parsed: list[float] = []
+    for label, raw_val in gov_candidates:
+        if isinstance(raw_val, bool) or not isinstance(raw_val, int) or not (1 <= raw_val <= 6):
+            raise ValueError(f"Invalid {label} (must be integer in 1..6): {raw_val!r}")
+        parsed.append(min(6.0, float(raw_val)))
+    if len(parsed) == 2 and parsed[0] != parsed[1]:
+        raise ValueError(f"Conflicting authorized_static_stale_sla_hours: {parsed[0]} vs {parsed[1]}")
+    return parsed[0]
+
+
+def extract_signal_flags_from_gz_bytes(
+    raw_gz: bytes,
+) -> tuple[dict[str, dict[str, bool | int | None]], dict[str, dict[str, bool | int | None]]]:
+    """Extract audited signal flags (dnt_supported, has_curl_pipe, skip_count) from gzipped all.jsonl.gz bytes."""
+    cur_sig: dict[str, dict[str, bool | int | None]] = {}
+    hist_sig: dict[str, dict[str, bool | int | None]] = {}
+    with gzip.GzipFile(fileobj=io.BytesIO(raw_gz), mode="rb") as gz:
+        txt = gz.read().decode("utf-8", errors="strict")
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        obj = json.loads(s)
+        sig = {
+            "dnt_supported": obj.get("dnt_supported"),
+            "has_curl_pipe": obj.get("has_curl_pipe"),
+            "skip_count": obj.get("skip_count"),
+        }
+        if obj.get("record_depth") == "history" and obj.get("id"):
+            hist_sig[str(obj["id"])] = sig
+        elif obj.get("slug"):
+            cur_sig[str(obj["slug"])] = sig
+    return cur_sig, hist_sig
+
+
+def extract_prior_signal_flags(
+    site_root_dir: Path,
+) -> tuple[dict[str, dict[str, bool | int | None]], dict[str, dict[str, bool | int | None]]]:
+    """Fallback signal flag extraction from a local site directory when baseline_all_jsonl_gz_bytes is omitted."""
+    gz_p = site_root_dir / "ratings" / "all.jsonl.gz"
+    if gz_p.exists():
+        return extract_signal_flags_from_gz_bytes(read_bytes_nofollow(gz_p))
+    cur_sig: dict[str, dict[str, bool | int | None]] = {}
+    cat_p = site_root_dir / "ratings" / "catalog-lite.json"
+    if cat_p.exists():
+        cat_obj = loads_strict_json(read_bytes_nofollow(cat_p).decode("utf-8"), label="catalog-lite.json")
+        for rec in cat_obj.get("records") or []:
+            if isinstance(rec, dict) and rec.get("slug"):
+                cur_sig[str(rec["slug"])] = {
+                    "dnt_supported": rec.get("dnt_supported"),
+                    "has_curl_pipe": rec.get("has_curl_pipe"),
+                    "skip_count": rec.get("skip_count"),
+                }
+    return cur_sig, {}
+
+
+def compute_expected_stale_projection(
+    *,
+    index_data: dict[str, Any],
+    downgraded_slugs: set[str],
+    site_root_dir: Path | None = None,
+    inventory_data: dict[str, Any] | None = None,
+    baseline_manifest: dict[str, Any] | None = None,
+    baseline_homepage_bytes: bytes | None = None,
+    baseline_all_jsonl_gz_bytes: bytes | None = None,
+    drill: bool = False,
+) -> dict[str, bytes]:
+    """
+    Deterministically compute the COMPLETE public site projection from replayed index_data
+    and signed baseline inputs (NEVER trusting mutable current site_root_dir for non-downgraded
+    records, homepage template, or baseline signal flags when baseline inputs are bound):
+      - ratings/index.json
+      - For every downgraded slug: ratings/badges/<slug>.svg, projects/<slug>/{record.json,fdo-header.json,index.html}
+      - Derived exports: ratings/catalog-lite.json, ratings/modified.csv, ratings/all.jsonl.gz
+      - Public homepage: index.html (with refreshed catalog_lite_sha256 / modified_csv_sha256 / all_jsonl_gz_sha256)
+    """
+    import render_badge
+    import render_project_page
+    import validate_and_sync_ratings as vs
+
+    idx_bytes = canonical_json_bytes_pretty(index_data)
+    records = index_data.get("records") or []
+    hist_list = index_data.get("historical_records") or []
+    site_origin = str((inventory_data or {}).get("site_origin") or "https://joy7758.github.io/redcrag").rstrip("/")
+    base_gh_files = ((baseline_manifest or {}).get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+
+    out_files: dict[str, bytes] = {"ratings/index.json": idx_bytes}
+    all_record_bytes: dict[str, bytes] = {}
+
+    for rec in records:
+        slug = str(rec["slug"])
+        rec_rel = f"projects/{slug}/record.json"
+        rec_b = canonical_json_bytes_pretty(rec)
+        all_record_bytes[rec_rel] = rec_b
+        if slug in downgraded_slugs:
+            hdr_b = canonical_json_bytes_pretty(vs.build_fdo_header_dict(rec, record_bytes=rec_b, output_depth="current"))
+            svg_b = render_badge.render_stale_badge_svg(rec, inventory=inventory_data, drill=drill).encode("utf-8")
+            page_b = render_project_page.render_project_detail_html(
+                rec,
+                all_records=records,
+                transparency_ledger=index_data["transparency_ledger"],
+                release_phase="p1_live_monitored",
+                output_depth="current",
+                site_origin=site_origin,
+            ).encode("utf-8")
+            out_files[f"ratings/badges/{slug}.svg"] = svg_b
+            out_files[f"projects/{slug}/record.json"] = rec_b
+            out_files[f"projects/{slug}/fdo-header.json"] = hdr_b
+            out_files[f"projects/{slug}/index.html"] = page_b
+        elif base_gh_files and rec_rel in base_gh_files:
+            exp_base_sha = str(base_gh_files[rec_rel].get("sha256") or "")
+            if sha256_hex(rec_b) != exp_base_sha:
+                raise ValueError(
+                    f"Non-downgraded record {rec_rel} diverges from signed baseline manifest: {sha256_hex(rec_b)[:12]} != {exp_base_sha[:12]}"
+                )
+
+    for h_item in hist_list:
+        hrec = h_item["record"]
+        hslug = str(hrec["slug"])
+        hid = str(hrec["id"])
+        h_rel = f"projects/{hslug}/history/{hid}/record.json"
+        h_b = canonical_json_bytes_pretty(hrec)
+        all_record_bytes[h_rel] = h_b
+        if base_gh_files and h_rel in base_gh_files:
+            exp_base_hsha = str(base_gh_files[h_rel].get("sha256") or "")
+            if sha256_hex(h_b) != exp_base_hsha:
+                raise ValueError(
+                    f"Historical record {h_rel} diverges from signed baseline manifest: {sha256_hex(h_b)[:12]} != {exp_base_hsha[:12]}"
+                )
+
+    if baseline_all_jsonl_gz_bytes is not None:
+        if base_gh_files and "ratings/all.jsonl.gz" in base_gh_files:
+            exp_gz_sha = str(base_gh_files["ratings/all.jsonl.gz"].get("sha256") or "")
+            if sha256_hex(baseline_all_jsonl_gz_bytes) != exp_gz_sha:
+                raise ValueError("baseline all.jsonl.gz SHA-256 mismatch vs signed baseline manifest")
+        cur_sig, hist_sig = extract_signal_flags_from_gz_bytes(baseline_all_jsonl_gz_bytes)
+    elif site_root_dir is not None:
+        cur_sig, hist_sig = extract_prior_signal_flags(site_root_dir)
+    else:
+        raise ValueError("Either baseline_all_jsonl_gz_bytes or site_root_dir required to derive signal flags")
+
+    derived = vs.build_layered_derived_files(
+        index_data=index_data,
+        evidence_by_slug={},
+        expected_site_files=all_record_bytes,
+        hist_ev_by_id={},
+        signal_flags_by_slug=cur_sig,
+        hist_signal_flags_by_id=hist_sig,
+    )
+    out_files["ratings/catalog-lite.json"] = derived["catalog_lite_bytes"]
+    out_files["ratings/modified.csv"] = derived["modified_csv_bytes"]
+    out_files["ratings/all.jsonl.gz"] = derived["all_jsonl_gz_bytes"]
+
+    if baseline_homepage_bytes is not None:
+        if base_gh_files and "index.html" in base_gh_files:
+            exp_home_sha = str(base_gh_files["index.html"].get("sha256") or "")
+            if sha256_hex(baseline_homepage_bytes) != exp_home_sha:
+                raise ValueError("baseline index.html SHA-256 mismatch vs signed baseline manifest")
+        orig_html = baseline_homepage_bytes.decode("utf-8", errors="strict")
+    elif site_root_dir is not None:
+        homepage_p = site_root_dir / "index.html"
+        if not homepage_p.exists():
+            raise ValueError(f"Missing site homepage index.html inside {site_root_dir}")
+        orig_html = read_bytes_nofollow(homepage_p).decode("utf-8", errors="strict")
+    else:
+        raise ValueError("Either baseline_homepage_bytes or site_root_dir required to rebuild index.html")
+
+    site_payload = vs.build_site_payload(
+        index_data,
+        {},
+        catalog_lite_sha256=derived["catalog_lite_sha256"],
+        modified_csv_sha256=derived["modified_csv_sha256"],
+        all_jsonl_gz_sha256=derived["all_jsonl_gz_sha256"],
+    )
+    out_files["index.html"] = vs.inject_html_data(orig_html, site_payload).encode("utf-8")
+    return out_files
+
+
+def verify_deterministic_baseline_replay(
+    *,
+    baseline_index_bytes: bytes,
+    current_index_bytes: bytes,
+    overlay_obj: dict[str, Any],
+    expected_attestation_sha256: str,
+    repo_root: Path,
+    site_root_dir: Path | None = None,
+    manifest: dict[str, Any] | None = None,
+    inventory_data: dict[str, Any] | None = None,
+    baseline_manifest: dict[str, Any] | None = None,
+    baseline_homepage_bytes: bytes | None = None,
+    baseline_all_jsonl_gz_bytes: bytes | None = None,
+    drill: bool = False,
+) -> dict[str, Any]:
+    """
+    Deterministically replay downgrade-state-overlay.json['downgrades'] (ignoring cursor_state)
+    on top of the trusted L3 baseline ratings/index.json and independently recompute & verify
+    EXACT byte-level equality across ratings/index.json, homepage index.html, derived exports
+    (catalog-lite.json, modified.csv, all.jsonl.gz), and every downgraded repo's STALE badge,
+    detail page, record.json, and fdo-header.json against BOTH site_root_dir and manifest.
+    """
+    if not isinstance(overlay_obj, dict):
+        raise ValueError("downgrade-state-overlay.json must be a JSON object")
+    if overlay_obj.get("schema_version") != "redcrag-downgrade-overlay/1.0":
+        raise ValueError(f"Unsupported downgrade-state-overlay schema_version: {overlay_obj.get('schema_version')!r}")
+    if overlay_obj.get("baseline_release_attestation_sha256") != expected_attestation_sha256:
+        raise ValueError("downgrade-state-overlay baseline_release_attestation_sha256 mismatch")
+
+    baseline_idx = loads_strict_json(baseline_index_bytes.decode("utf-8"), label="baseline ratings/index.json")
+    current_idx = loads_strict_json(current_index_bytes.decode("utf-8"), label="current ratings/index.json")
+    downgrades = overlay_obj.get("downgrades")
+    if not isinstance(downgrades, list):
+        raise ValueError("downgrade-state-overlay.downgrades must be a list")
+
+    replayed_idx = json.loads(json.dumps(baseline_idx))
+    by_slug = {str(r["slug"]): r for r in (replayed_idx.get("records") or []) if isinstance(r, dict)}
+    seen_earliest: dict[str, dt.datetime] = {}
+
+    for d_idx, entry in enumerate(downgrades):
+        if not isinstance(entry, dict):
+            raise ValueError(f"downgrades[{d_idx}] must be an object")
+        slug = str(entry.get("slug") or "")
+        rec = by_slug.get(slug)
+        if rec is None:
+            raise ValueError(f"downgrades[{d_idx}] unknown slug: {slug!r}")
+        if rec.get("rating_mode") != "rated":
+            raise ValueError(f"downgrades[{d_idx}] cannot downgrade non-rated record {slug!r}")
+        if entry.get("id") != rec.get("id"):
+            raise ValueError(f"downgrades[{d_idx}] id mismatch for {slug!r}")
+        if entry.get("target_state") != "stale":
+            raise ValueError(f"downgrades[{d_idx}] target_state must be 'stale', got {entry.get('target_state')!r}")
+        transition = str(entry.get("transition_kind") or "live_to_stale")
+        if transition not in {"live_to_stale", "backfill_earlier_drift"}:
+            raise ValueError(f"downgrades[{d_idx}] invalid transition_kind: {transition!r}")
+
+        ov = rec.get("lifecycle_overlay") or {}
+        cur_state = ov.get("operational_state")
+        if transition == "live_to_stale" and cur_state != "live_monitored":
+            raise ValueError(f"downgrades[{d_idx}] live_to_stale requires prior live_monitored, got {cur_state!r}")
+        if transition == "backfill_earlier_drift" and cur_state != "stale":
+            raise ValueError(f"downgrades[{d_idx}] backfill_earlier_drift requires prior stale, got {cur_state!r}")
+
+        snap_rel = str(entry.get("drift_evidence_snapshot_path") or "")
+        snap_sha = str(entry.get("drift_evidence_snapshot_sha256") or "")
+        if not snap_rel or not re.fullmatch(r"[0-9a-f]{64}", snap_sha):
+            raise ValueError(f"downgrades[{d_idx}] missing drift_evidence_snapshot path/sha256")
+        snap_path = (repo_root / snap_rel).resolve()
+        if repo_root.resolve() not in snap_path.parents:
+            raise ValueError(f"downgrades[{d_idx}] snapshot path escapes repo_root: {snap_rel!r}")
+        snap_bytes = read_bytes_nofollow(snap_path)
+        if sha256_hex(snap_bytes) != snap_sha:
+            raise ValueError(f"downgrades[{d_idx}] snapshot SHA-256 mismatch: {snap_rel}")
+        snap = loads_strict_json(snap_bytes.decode("utf-8"), label=snap_rel)
+        det_dt, earliest_dt = validate_stale_drift_snapshot_obj(
+            snap,
+            expected_repo=str(rec.get("repo") or ""),
+            expected_commit_sha=str(rec.get("commit_sha") or rec.get("tested_commit_sha") or ""),
+            label=f"downgrades[{d_idx}]",
+        )
+
+        drift_utc = str(entry.get("drift_detected_at_utc") or "")
+        sla_utc = str(entry.get("sla_clock_start_utc") or "")
+        upd_utc = str(entry.get("updated_at_utc") or "")
+        drift_dt = parse_iso8601_utc(drift_utc)
+        sla_dt = parse_iso8601_utc(sla_utc)
+        upd_dt = parse_iso8601_utc(upd_utc)
+        if not (sla_dt == drift_dt == earliest_dt <= det_dt <= upd_dt):
+            raise ValueError(f"downgrades[{d_idx}] monotonic drift timestamp invariant violated")
+        if slug in seen_earliest:
+            if transition != "backfill_earlier_drift" or not (earliest_dt < seen_earliest[slug]):
+                raise ValueError(f"downgrades[{d_idx}] backfill_earlier_drift must strictly move earliest timestamp earlier")
+        seen_earliest[slug] = earliest_dt
+
+        rec["freshness_state"] = "stale"
+        rec["sla_clock_start_utc"] = sla_utc
+        ov["operational_state"] = "stale"
+        ov["drift_detected_at_utc"] = drift_utc
+        ov["updated_at_utc"] = upd_utc
+        ov["drift_evidence_snapshot_path"] = snap_rel
+        ov["drift_evidence_snapshot_sha256"] = snap_sha
+        rec["lifecycle_overlay"] = ov
+
+    replayed_bytes = canonical_json_bytes_pretty(replayed_idx)
+    if sha256_hex(replayed_bytes) != sha256_hex(current_index_bytes) or replayed_idx != current_idx:
+        raise ValueError("Deterministic baseline replay mismatch vs current ratings/index.json (unauthorized mutation outside downgrades[])")
+
+    # Independently recompute & verify COMPLETE public projection anchored to signed baseline inputs
+    verified_projection_files = 0
+    if site_root_dir is not None and manifest is not None:
+        downgraded_slugs = set(seen_earliest.keys())
+        expected_proj = compute_expected_stale_projection(
+            index_data=replayed_idx,
+            downgraded_slugs=downgraded_slugs,
+            site_root_dir=site_root_dir,
+            inventory_data=inventory_data,
+            baseline_manifest=baseline_manifest,
+            baseline_homepage_bytes=baseline_homepage_bytes,
+            baseline_all_jsonl_gz_bytes=baseline_all_jsonl_gz_bytes,
+            drill=drill,
+        )
+        for rel_p, exp_bytes in sorted(expected_proj.items()):
+            disk_bytes, mf_sha = resolve_expected_artifact_from_manifest(manifest, site_root_dir, rel_p)
+            exp_sha = sha256_hex(exp_bytes)
+            if mf_sha != exp_sha or sha256_hex(disk_bytes) != exp_sha:
+                raise ValueError(
+                    f"Deterministic baseline replay mismatch for {rel_p}: expected={exp_sha[:12]} manifest={mf_sha[:12]} disk={sha256_hex(disk_bytes)[:12]}"
+                )
+            if rel_p.startswith("ratings/badges/") and rel_p.endswith(".svg") and not is_zero_star_revocation_svg(disk_bytes):
+                raise ValueError(f"Replayed downgraded badge {rel_p} is not zero-star STALE")
+            verified_projection_files += 1
+        # Verify EVERY non-rebuilt file in current manifest matches signed baseline_manifest verbatim!
+        if baseline_manifest is not None:
+            cur_gh = (manifest.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+            base_gh = (baseline_manifest.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+            if set(cur_gh.keys()) != set(base_gh.keys()):
+                raise ValueError("Current site-deploy-manifest file set diverges from signed baseline_manifest")
+            for rel_k, base_ent in base_gh.items():
+                if rel_k in expected_proj:
+                    continue
+                if cur_gh[rel_k] != base_ent:
+                    raise ValueError(f"Unauthorized mutation of non-downgraded manifest entry {rel_k} outside replayed projection")
+                # Also verify unchanged disk bytes for non-downgraded current records & badges
+                if rel_k.startswith("projects/") or rel_k.startswith("ratings/"):
+                    d_bytes, d_sha = resolve_expected_artifact_from_manifest(manifest, site_root_dir, rel_k)
+                    if sha256_hex(d_bytes) != base_ent.get("sha256") or d_sha != base_ent.get("sha256"):
+                        raise ValueError(f"Unauthorized disk drift on non-downgraded artifact {rel_k}")
+
+    return {
+        "replayed_downgrades": len(downgrades),
+        "downgraded_slugs": sorted(seen_earliest.keys()),
+        "replayed_index_sha256": sha256_hex(replayed_bytes),
+        "verified_projection_files": verified_projection_files,
+    }
+
+
 def _verify_audited_p1_inputs(
     *,
     index_path: Path,
@@ -149,10 +540,18 @@ def _verify_audited_p1_inputs(
     site_root_dir: Path | None,
     attestation_path: Path | None,
     expected_attestation_sha256: str | None,
+    overlay_path: Path | None = None,
+    baseline_index_path: Path | None = None,
+    baseline_manifest_path: Path | None = None,
+    baseline_homepage_path: Path | None = None,
+    baseline_all_jsonl_gz_path: Path | None = None,
+    repo_root: Path | None = None,
     drill: bool = False,
 ) -> tuple[dict[str, Any], bytes, dict[str, Any], dict[str, Any], bytes, dict[str, Any], dict[str, tuple[bytes, str]]]:
     """
     Fail-closed verification of ALL 5 audited inputs BEFORE any HTTP request is issued.
+    When downgrade-state-overlay.json contains downgrades[], verifies current index.json & manifest
+    via deterministic replay from the trusted L3 baseline index (ignoring cursor_state).
     Returns (index_data, index_bytes, inventory, manifest, manifest_bytes, attestation, expected_artifacts_by_dest).
     """
     if not expected_attestation_sha256 or not re.fullmatch(r"[0-9a-f]{64}", expected_attestation_sha256):
@@ -175,18 +574,11 @@ def _verify_audited_p1_inputs(
     if attestation.get("release_phase") != "p1_live_monitored":
         raise ValueError(f"Attestation release_phase must be 'p1_live_monitored', got {attestation.get('release_phase')!r}")
     _resolve_revocation_sla_hours(attestation, drill=drill)
+    _resolve_stale_sla_hours(attestation, drill=drill)
 
     manifest_bytes = read_bytes_nofollow(manifest_path)  # type: ignore[arg-type]
-    if sha256_hex(manifest_bytes) != attestation.get("site_deploy_manifest_sha256"):
-        raise ValueError("--manifest SHA-256 mismatch vs attestation.site_deploy_manifest_sha256")
     manifest = loads_strict_json(manifest_bytes.decode("utf-8"), label="site-deploy-manifest.json")
-
     index_bytes = read_bytes_nofollow(index_path)
-    if sha256_hex(index_bytes) != attestation.get("ratings_index_sha256"):
-        raise ValueError("--index SHA-256 mismatch vs attestation.ratings_index_sha256")
-    index_data = loads_strict_json(index_bytes.decode("utf-8"), label="ratings/index.json")
-    if index_data.get("release_phase") != "p1_live_monitored":
-        raise ValueError(f"Index release_phase must be 'p1_live_monitored', got {index_data.get('release_phase')!r}")
 
     inv_bytes = read_bytes_nofollow(inventory_path)  # type: ignore[arg-type]
     if sha256_hex(inv_bytes) != attestation.get("published_camo_inventory_sha256"):
@@ -197,6 +589,61 @@ def _verify_audited_p1_inputs(
         raise ValueError(f"Unsupported published-camo-inventory schema_version: {inv_ver!r}")
     if inv_ver == "1.0" and inventory.get("historical_entries"):
         raise ValueError("published-camo-inventory 1.0 forbids non-empty historical_entries")
+
+    overlay_obj: dict[str, Any] | None = None
+    if overlay_path is not None and overlay_path.exists():
+        overlay_obj = loads_strict_json(read_bytes_nofollow(overlay_path).decode("utf-8"), label="downgrade-state-overlay.json")
+        if not isinstance(overlay_obj, dict):
+            raise ValueError("downgrade-state-overlay.json must be a JSON object")
+        if overlay_obj.get("schema_version") != "redcrag-downgrade-overlay/1.0":
+            raise ValueError(f"Unsupported downgrade-state-overlay schema_version: {overlay_obj.get('schema_version')!r}")
+        if overlay_obj.get("baseline_release_attestation_sha256") != expected_attestation_sha256:
+            raise ValueError("downgrade-state-overlay baseline_release_attestation_sha256 mismatch")
+        if not isinstance(overlay_obj.get("downgrades"), list):
+            raise ValueError("downgrade-state-overlay.downgrades must be a list")
+
+    if overlay_obj is not None and overlay_obj.get("downgrades"):
+        if baseline_index_path is None or not baseline_index_path.exists():
+            raise ValueError("--baseline-index required when downgrade-state-overlay.json has downgrades[]")
+        base_bytes = read_bytes_nofollow(baseline_index_path)
+        if sha256_hex(base_bytes) != attestation.get("ratings_index_sha256"):
+            raise ValueError("--baseline-index SHA-256 mismatch vs attestation.ratings_index_sha256")
+        if baseline_manifest_path is None or not baseline_manifest_path.exists():
+            raise ValueError("--baseline-manifest required when downgrade-state-overlay.json has downgrades[]")
+        base_mf_bytes = read_bytes_nofollow(baseline_manifest_path)
+        if sha256_hex(base_mf_bytes) != attestation.get("site_deploy_manifest_sha256"):
+            raise ValueError("--baseline-manifest SHA-256 mismatch vs attestation.site_deploy_manifest_sha256")
+        base_mf = loads_strict_json(base_mf_bytes.decode("utf-8"), label="baseline site-deploy-manifest.json")
+        if baseline_homepage_path is None or not baseline_homepage_path.exists():
+            raise ValueError("--baseline-homepage required when downgrade-state-overlay.json has downgrades[]")
+        if baseline_all_jsonl_gz_path is None or not baseline_all_jsonl_gz_path.exists():
+            raise ValueError("--baseline-all-jsonl-gz required when downgrade-state-overlay.json has downgrades[]")
+        base_home_b = read_bytes_nofollow(baseline_homepage_path)
+        base_gz_b = read_bytes_nofollow(baseline_all_jsonl_gz_path)
+        rr = repo_root or index_path.resolve().parents[3]
+        verify_deterministic_baseline_replay(
+            baseline_index_bytes=base_bytes,
+            current_index_bytes=index_bytes,
+            overlay_obj=overlay_obj,
+            expected_attestation_sha256=expected_attestation_sha256,
+            repo_root=rr,
+            site_root_dir=site_root_dir,
+            manifest=manifest,
+            inventory_data=inventory,
+            baseline_manifest=base_mf,
+            baseline_homepage_bytes=base_home_b,
+            baseline_all_jsonl_gz_bytes=base_gz_b,
+            drill=drill,
+        )
+    else:
+        if sha256_hex(manifest_bytes) != attestation.get("site_deploy_manifest_sha256"):
+            raise ValueError("--manifest SHA-256 mismatch vs attestation.site_deploy_manifest_sha256")
+        if sha256_hex(index_bytes) != attestation.get("ratings_index_sha256"):
+            raise ValueError("--index SHA-256 mismatch vs attestation.ratings_index_sha256")
+
+    index_data = loads_strict_json(index_bytes.decode("utf-8"), label="ratings/index.json")
+    if index_data.get("release_phase") != "p1_live_monitored":
+        raise ValueError(f"Index release_phase must be 'p1_live_monitored', got {index_data.get('release_phase')!r}")
 
     records = index_data.get("records")
     hist_list = index_data.get("historical_records", [])
@@ -213,23 +660,34 @@ def _verify_audited_p1_inputs(
         slug = str(rec.get("slug") or "")
         if not SAFE_FDO_COMPONENT_RE.fullmatch(slug):
             raise ValueError(f"Invalid record slug: {slug!r}")
-        if slug not in entries:
-            raise ValueError(f"Current slug {slug!r} missing from inventory.entries")
-        b_rel = str(entries[slug].get("badge_dest_rel_path") or f"ratings/badges/{slug}.svg")
-        p_rel = str(entries[slug].get("page_dest_rel_path") or f"projects/{slug}/index.html")
+        rmode = rec.get("rating_mode")
+        if rmode in P0_ALLOWED_MODES:
+            ent = entries.get(slug) or {}
+        else:
+            if slug not in entries:
+                raise ValueError(f"Current slug {slug!r} missing from inventory.entries")
+            ent = entries[slug]
+        b_rel = str(ent.get("badge_dest_rel_path") or f"ratings/badges/{slug}.svg")
+        p_rel = str(ent.get("page_dest_rel_path") or f"projects/{slug}/index.html")
         expected_artifacts[b_rel] = resolve_expected_artifact_from_manifest(manifest, site_root_dir, b_rel)
         expected_artifacts[p_rel] = resolve_expected_artifact_from_manifest(manifest, site_root_dir, p_rel)
 
     for item in hist_list:
         hrec = item["record"]
+        hmeta = item.get("archive_meta") or {}
         hslug = str(hrec.get("slug") or "")
         hid = str(hrec.get("id") or "")
+        astatus = str(hmeta.get("archive_status") or "")
         if not SAFE_FDO_COMPONENT_RE.fullmatch(hslug) or not SAFE_FDO_COMPONENT_RE.fullmatch(hid):
             raise ValueError(f"Invalid historical record slug/id: {hslug!r}/{hid!r}")
-        if hid not in hist_entries:
-            raise ValueError(f"Historical id {hid!r} missing from inventory.historical_entries")
-        hb_rel = str(hist_entries[hid].get("badge_dest_rel_path") or f"projects/{hslug}/history/{hid}/badge.svg")
-        hp_rel = str(hist_entries[hid].get("page_dest_rel_path") or f"projects/{hslug}/history/{hid}/index.html")
+        if astatus == "promoted_p0_snapshot":
+            hent = hist_entries.get(hid) or {}
+        else:
+            if hid not in hist_entries:
+                raise ValueError(f"Historical id {hid!r} missing from inventory.historical_entries")
+            hent = hist_entries[hid]
+        hb_rel = str(hent.get("badge_dest_rel_path") or f"projects/{hslug}/history/{hid}/badge.svg")
+        hp_rel = str(hent.get("page_dest_rel_path") or f"projects/{hslug}/history/{hid}/index.html")
         expected_artifacts[hb_rel] = resolve_expected_artifact_from_manifest(manifest, site_root_dir, hb_rel)
         expected_artifacts[hp_rel] = resolve_expected_artifact_from_manifest(manifest, site_root_dir, hp_rel)
 
@@ -333,6 +791,13 @@ def verify_and_purge_batch(
     prior_readback_log_path: Path | None = None,
     expected_prior_readback_log_sha256: str | None = None,
     drift_events_path: Path | None = None,
+    overlay_path: Path | None = None,
+    baseline_index_path: Path | None = None,
+    baseline_manifest_path: Path | None = None,
+    baseline_homepage_path: Path | None = None,
+    baseline_all_jsonl_gz_path: Path | None = None,
+    repo_root: Path | None = None,
+    promotion_manifest_path: Path | None = None,
     purge_camo: bool = True,
     verify_readback: bool = True,
     drill: bool = False,
@@ -360,6 +825,12 @@ def verify_and_purge_batch(
             site_root_dir=site_root_dir,
             attestation_path=attestation_path,
             expected_attestation_sha256=expected_attestation_sha256,
+            overlay_path=overlay_path,
+            baseline_index_path=baseline_index_path,
+            baseline_manifest_path=baseline_manifest_path,
+            baseline_homepage_path=baseline_homepage_path,
+            baseline_all_jsonl_gz_path=baseline_all_jsonl_gz_path,
+            repo_root=repo_root,
             drill=False,
         )
     else:
@@ -378,6 +849,14 @@ def verify_and_purge_batch(
     if not drill and not is_public_https_url(site_origin):
         raise ValueError(f"site_origin must be public https:// outside --drill: {site_origin!r}")
     revocation_sla_budget = _resolve_revocation_sla_hours(attestation, drill=drill)
+    stale_sla_budget = _resolve_stale_sla_hours(attestation, drill=drill)
+
+    promo_manifest_obj: dict[str, Any] | None = None
+    if promotion_manifest_path is not None and promotion_manifest_path.exists():
+        pm_bytes = read_bytes_nofollow(promotion_manifest_path)
+        if attestation.get("promotion_manifest_sha256") and sha256_hex(pm_bytes) != attestation.get("promotion_manifest_sha256"):
+            raise ValueError("--promotion-manifest SHA-256 mismatch vs attestation.promotion_manifest_sha256")
+        promo_manifest_obj = loads_strict_json(pm_bytes.decode("utf-8"), label="phase33-promotion-manifest.json")
 
     records = index_data.get("records") if isinstance(index_data, dict) else None
     hist_list = index_data.get("historical_records", []) if isinstance(index_data, dict) else []
@@ -428,12 +907,74 @@ def verify_and_purge_batch(
     for rec in records:
         slug = str(rec.get("slug") or "")
         rid = str(rec.get("id") or "")
+        rmode = rec.get("rating_mode")
         overlay = rec.get("lifecycle_overlay", {})
         op_state = overlay.get("operational_state", rec.get("freshness_state"))
+        is_unpromoted_archive = (rmode in P0_ALLOWED_MODES)
+
+        if is_unpromoted_archive:
+            if op_state != "archive_snapshot" or rec.get("official_stars") is not None:
+                raise ValueError(f"[{rid}] Unpromoted P1 mixed-index record must be archive_snapshot with official_stars=null")
+            entry = inv_entries.get(slug) or {}
+            b_rel = str(entry.get("badge_dest_rel_path") or f"ratings/badges/{slug}.svg")
+            p_rel = str(entry.get("page_dest_rel_path") or f"projects/{slug}/index.html")
+            expected_badge_url = f"{site_origin}/{b_rel}"
+            expected_page_url = f"{site_origin}/projects/{slug}/"
+            pub_badge_url = expected_badge_url
+            pub_page_url = expected_page_url
+            active_camo = list(entry.get("active_camo_urls") or [])
+            camo_urls = list(overlay.get("camo_purge_urls") or [])
+            if not drill:
+                for u in [pub_badge_url, pub_page_url, *camo_urls, *active_camo]:
+                    if not is_public_https_url(u):
+                        raise ValueError(f"Non-HTTPS or loopback URL forbidden without --drill: {u!r}")
+            if not drill:
+                exp_svg_bytes, exp_svg_sha = expected_artifacts[b_rel]
+                exp_page_bytes, exp_page_sha = expected_artifacts[p_rel]
+            elif manifest and site_root_dir:
+                exp_svg_bytes, exp_svg_sha = resolve_expected_artifact_from_manifest(manifest, site_root_dir, b_rel)
+                exp_page_bytes, exp_page_sha = resolve_expected_artifact_from_manifest(manifest, site_root_dir, p_rel)
+            else:
+                if expected_svg_dir is None:
+                    raise ValueError("Missing manifest/site_root_dir or expected_svg_dir in drill")
+                exp_svg_bytes = (expected_svg_dir / f"{slug}.svg").read_bytes()
+                exp_svg_sha = sha256_hex(exp_svg_bytes)
+                exp_page_bytes, exp_page_sha = b"", ""
+            if not is_zero_star_archive_svg(exp_svg_bytes):
+                raise ValueError(f"[{rid}] Unpromoted mixed-index SVG MUST be zero-star archive badge")
+            purge_targets = sorted(set(camo_urls) | set(active_camo))
+            covered_camo_urls.update(purge_targets)
+            _register_url_digest(pub_badge_url, exp_svg_sha, f"current:{rid}")
+            for cu in purge_targets:
+                _register_url_digest(cu, exp_svg_sha, f"current:{rid}")
+            target_specs.append({
+                "kind": "current",
+                "slug": slug,
+                "id": rid,
+                "repo": rec["repo"],
+                "commit_sha": rec.get("commit_sha") or rec.get("tested_commit_sha") or "",
+                "op_state": "archive_snapshot",
+                "record": rec,
+                "overlay": overlay,
+                "pub_badge_url": pub_badge_url,
+                "pub_page_url": pub_page_url,
+                "exp_svg_bytes": exp_svg_bytes,
+                "exp_svg_sha": exp_svg_sha,
+                "exp_page_sha": exp_page_sha,
+                "purge_targets": purge_targets,
+                "require_zero_star_page": True,
+                "reason": "",
+                "revocation_notice_ref": "",
+                "prior_rev_ok_utc": None,
+            })
+            continue
+
         if not drill and op_state not in {"live_monitored", "stale", "revoked"}:
             raise ValueError(f"P1 record {rid!r} has non-P1 operational_state {op_state!r}")
         if drill and op_state not in {"live_monitored", "stale", "revoked"}:
             continue
+        if op_state == "stale" and not drill and stale_sla_budget is None:
+            raise ValueError(f"[{rid}] Stale SLA evaluation requires governance_authorization.authorized_static_stale_sla_hours (1..6)")
         entry = inv_entries.get(slug)
         if not entry:
             raise ValueError(f"Missing inventory entry for slug {slug!r}")
@@ -515,16 +1056,19 @@ def verify_and_purge_batch(
         hslug = str(hrec.get("slug") or "")
         hid = str(hrec.get("id") or "")
         astatus = str(hmeta.get("archive_status") or "")
-        hent = hist_entries.get(hid)
-        if not hent:
-            raise ValueError(f"Missing inventory historical_entries entry for {hid!r}")
+        if astatus == "promoted_p0_snapshot":
+            hent = hist_entries.get(hid) or {}
+        else:
+            hent = hist_entries.get(hid)
+            if not hent:
+                raise ValueError(f"Missing inventory historical_entries entry for {hid!r}")
         hb_rel = str(hent.get("badge_dest_rel_path") or f"projects/{hslug}/history/{hid}/badge.svg")
         hp_rel = str(hent.get("page_dest_rel_path") or f"projects/{hslug}/history/{hid}/index.html")
         h_badge_url = f"{site_origin}/{hb_rel}"
         h_page_url = f"{site_origin}/{hp_rel[:-len('index.html')]}" if hp_rel.endswith("index.html") else f"{site_origin}/{hp_rel}"
         h_camo = list(hent.get("active_camo_urls") or [])
-        if not h_camo:
-            raise ValueError(f"[{hid}] Historical active_camo_urls must be non-empty")
+        if astatus != "promoted_p0_snapshot" and not h_camo:
+            raise ValueError(f"[{hid}] Historical active_camo_urls must be non-empty for {astatus!r}")
         if not drill:
             for u in [h_badge_url, h_page_url, *h_camo]:
                 if not is_public_https_url(u):
@@ -537,6 +1081,21 @@ def verify_and_purge_batch(
 
         if not is_zero_star_revocation_svg(exp_hsvg_bytes):
             raise ValueError(f"[{hid}] Historical SVG MUST be zero-star inactive/revoked badge")
+
+        if astatus == "promoted_p0_snapshot" and manifest and site_root_dir:
+            # Verify verbatim frozen P0 snapshot files when present in manifest/promotion_manifest
+            gh_files = (manifest.get("targets") or {}).get("gh_pages_site", {}).get("files", {})
+            for fname, pm_key in (
+                ("frozen-p0-record.json", "old_record_json_sha256"),
+                ("frozen-p0-fdo-header.json", "old_fdo_header_json_sha256"),
+            ):
+                f_rel = f"projects/{hslug}/history/{hid}/{fname}"
+                if f_rel in gh_files or promo_manifest_obj is not None:
+                    _, got_fsha = resolve_expected_artifact_from_manifest(manifest, site_root_dir, f_rel)
+                    if promo_manifest_obj is not None:
+                        p_ent = (promo_manifest_obj.get("promotions") or {}).get(hslug) or {}
+                        if p_ent.get(pm_key) != got_fsha:
+                            raise ValueError(f"[{hid}] {f_rel} SHA-256 mismatch vs promotion_manifest.{pm_key}")
 
         if astatus == "revoked_archive":
             trig_sha = str(hmeta.get("revocation_trigger_event_sha256") or "")
@@ -700,30 +1259,43 @@ def verify_and_purge_batch(
 
         all_io_ok = badge_ok and page_ok and camo_ok and old_starred_invalidated
         if op_state == "stale":
-            # Constitution v1.7.0 Iron Rule 12(4): zero grace on drift even if readback fails
-            receipt["sla_budget_hours"] = 0.0
-            receipt["zero_grace_enforcement_missing"] = True
-            receipt["sla_breach_incident"] = True
+            # Constitution v1.8.0 Iron Rule 12(4): static GitHub Actions stale budget = min(6.0, authorized_static_stale_sla_hours)
+            eff_stale_budget = float(stale_sla_budget) if stale_sla_budget is not None else 0.0
+            receipt["sla_budget_hours"] = eff_stale_budget
             start_str_stale = (
                 spec["record"].get("sla_clock_start_utc")
                 or spec["overlay"].get("drift_detected_at_utc")
             )
+            elapsed_stale: float | None = None
             if start_str_stale:
                 start_dt_stale = parse_utc(str(start_str_stale))
                 eval_end_stale = parse_utc(str(spec["prior_rev_ok_utc"])) if spec["prior_rev_ok_utc"] else clock_end_dt
+                elapsed_stale = (eval_end_stale - start_dt_stale).total_seconds() / 3600.0
                 receipt["sla_clock_start_utc"] = fmt_utc(start_dt_stale)
-                receipt["elapsed_hours"] = round((eval_end_stale - start_dt_stale).total_seconds() / 3600.0, 4)
+                receipt["elapsed_hours"] = round(elapsed_stale, 4)
 
-        if not all_io_ok:
+            if not all_io_ok:
+                receipt["sla_status"] = "READBACK_OR_INVALIDATION_FAILED"
+                receipt["sla_breach_incident"] = True
+                any_failure = True
+            elif (
+                stale_sla_budget is not None
+                and elapsed_stale is not None
+                and 0.0 <= elapsed_stale <= eff_stale_budget
+            ):
+                receipt["sla_status"] = "WITHIN_SLA"
+                receipt["sla_breach_incident"] = False
+            else:
+                receipt["sla_status"] = "SLA_BREACH_OVERDUE"
+                receipt["sla_breach_incident"] = True
+                any_failure = True
+        elif not all_io_ok:
             receipt["sla_status"] = "READBACK_OR_INVALIDATION_FAILED"
             any_failure = True
-        elif op_state == "live_monitored":
+        elif op_state in {"live_monitored", "archive_snapshot"}:
             receipt["sla_status"] = "PROMOTION_READBACK_OK"
         elif spec["kind"] == "history" and op_state in {"superseded_archive", "promoted_p0_snapshot"}:
             receipt["sla_status"] = "PROMOTION_READBACK_OK"
-        elif op_state == "stale":
-            receipt["sla_status"] = "SLA_BREACH_OVERDUE"
-            any_failure = True
         else:
             # revoked or revoked_archive
             start_str = (
@@ -778,6 +1350,64 @@ def verify_and_purge_batch(
     return 0, buffered_receipts
 
 
+def _fetch_latest_valid_heartbeat_utc(
+    github_repo: str,
+    headers: dict[str, str],
+) -> tuple[str, str | None]:
+    """
+    Query GitHub Actions API for the latest completed freshness-monitor.yml run that contains a
+    valid probe-heartbeat-run-<id>-attempt-<attempt> artifact (exit_code == 0, matching run_id/run_attempt).
+    Returns ("present", probe_completed_at_utc) or ("missing_or_unreadable", None).
+    """
+    try:
+        runs_url = f"https://api.github.com/repos/{github_repo}/actions/workflows/freshness-monitor.yml/runs?branch=main&status=completed&per_page=10"
+        req = urllib.request.Request(runs_url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            if resp.status != 200:
+                return "missing_or_unreadable", None
+            runs_doc = json.loads(resp.read().decode("utf-8"))
+        for run in runs_doc.get("workflow_runs") or []:
+            rid = run.get("id")
+            ratt = run.get("run_attempt")
+            if not isinstance(rid, int) or not isinstance(ratt, int):
+                continue
+            exp_name = f"probe-heartbeat-run-{rid}-attempt-{ratt}"
+            arts_url = f"https://api.github.com/repos/{github_repo}/actions/runs/{rid}/artifacts"
+            areq = urllib.request.Request(arts_url, headers=headers, method="GET")
+            with urllib.request.urlopen(areq, timeout=15.0) as aresp:
+                if aresp.status != 200:
+                    continue
+                arts_doc = json.loads(aresp.read().decode("utf-8"))
+            for art in arts_doc.get("artifacts") or []:
+                if art.get("name") != exp_name or art.get("expired") is True:
+                    continue
+                dl_url = art.get("archive_download_url")
+                if not dl_url:
+                    continue
+                dreq = urllib.request.Request(dl_url, headers=headers, method="GET")
+                with urllib.request.urlopen(dreq, timeout=20.0) as dresp:
+                    if dresp.status != 200:
+                        continue
+                    zbytes = dresp.read()
+                with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                    json_names = [n for n in zf.namelist() if n.endswith(".json")]
+                    if not json_names:
+                        continue
+                    hb_obj = loads_strict_json(zf.read(json_names[0]).decode("utf-8"), label=exp_name)
+                if (
+                    hb_obj.get("run_id") == rid
+                    and hb_obj.get("run_attempt") == ratt
+                    and hb_obj.get("artifact_name") == exp_name
+                    and hb_obj.get("exit_code") == 0
+                    and isinstance(hb_obj.get("probe_completed_at_utc"), str)
+                ):
+                    parse_utc(hb_obj["probe_completed_at_utc"])
+                    return "present", hb_obj["probe_completed_at_utc"]
+    except Exception:
+        return "missing_or_unreadable", None
+    return "missing_or_unreadable", None
+
+
 def check_upstream_readonly(
     index_path: Path,
     *,
@@ -787,10 +1417,32 @@ def check_upstream_readonly(
     attestation_path: Path | None = None,
     expected_attestation_sha256: str | None = None,
     require_audited_inputs: bool = False,
+    probe_targets_path: Path | None = None,
+    overlay_path: Path | None = None,
+    baseline_index_path: Path | None = None,
+    baseline_manifest_path: Path | None = None,
+    baseline_homepage_path: Path | None = None,
+    baseline_all_jsonl_gz_path: Path | None = None,
+    repo_root: Path | None = None,
+    emit_drift_report_path: Path | None = None,
+    emit_heartbeat_path: Path | None = None,
+    heartbeat_overdue_hours: float = 3.5,
+    last_heartbeat_utc: str | None = None,
+    check_actions_heartbeat: bool = False,
+    github_repo: str | None = None,
+    run_id: int | None = None,
+    run_attempt: int | None = None,
+    now_override: dt.datetime | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """
-    Read-only monitor over BOTH records and historical_records.
-    Under p1_live_monitored (or --require-audited-inputs), strictly verifies all 5 audited inputs BEFORE any HTTP request.
+    Read-only monitor over BOTH records and historical_records (plus M1 p1-probe-targets.json bootstrap).
+    Under p1_live_monitored (or --require-audited-inputs), strictly verifies all 5 audited inputs
+    (with deterministic baseline replay when downgrade-state-overlay.json is active) BEFORE any HTTP call.
+    Detects 6 conditions under p1_live_monitored:
+      1) HEAD_MOVED  2) NEW_RELEASE  3) SENSITIVE_PATH_CHANGED  4) CAMO_DRIFT
+      5) PENDING_PUBLIC_CONFIRMATION  6) PROBE_FAILED_OR_OVERDUE (>= heartbeat_overdue_hours, default 3.5h).
+    Exits 0 (+ optional probe-heartbeat JSON) ONLY when all checks pass; exits 10 (+ optional drift-report JSON)
+    when any condition triggers.
     """
     idx_bytes = read_bytes_nofollow(index_path)
     idx_data = loads_strict_json(idx_bytes.decode("utf-8"), label="ratings/index.json")
@@ -809,6 +1461,12 @@ def check_upstream_readonly(
             site_root_dir=site_root_dir,
             attestation_path=attestation_path,
             expected_attestation_sha256=expected_attestation_sha256,
+            overlay_path=overlay_path,
+            baseline_index_path=baseline_index_path,
+            baseline_manifest_path=baseline_manifest_path,
+            baseline_homepage_path=baseline_homepage_path,
+            baseline_all_jsonl_gz_path=baseline_all_jsonl_gz_path,
+            repo_root=repo_root,
             drill=False,
         )
     else:
@@ -821,8 +1479,156 @@ def check_upstream_readonly(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
+    eff_run_id = run_id if run_id is not None else (int(os.environ.get("GITHUB_RUN_ID", "0")) if os.environ.get("GITHUB_RUN_ID", "").isdigit() else 0)
+    eff_run_attempt = run_attempt if run_attempt is not None else (int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")) if os.environ.get("GITHUB_RUN_ATTEMPT", "").isdigit() else 1)
+
+    # M1 bootstrap probe mode under p0_archive when --probe-targets is supplied
+    if rel_phase == "p0_archive" and probe_targets_path is not None:
+        pt_obj = loads_strict_json(read_bytes_nofollow(probe_targets_path).decode("utf-8"), label="p1-probe-targets.json")
+        # Fail-closed BEFORE any HTTP: require all 6 candidates, bound GitHub Camo source, and genuine https://camo.githubusercontent.com/ URLs!
+        validated_targets_map = validate_p1_probe_targets_doc(pt_obj, require_bound_camo=True)
+        targets = [validated_targets_map[s] for s in sorted(validated_targets_map.keys())]
+        boot_results: list[dict[str, Any]] = []
+        boot_failed = False
+        boot_camo_drift = False
+        for t in targets:
+            slug = str(t["slug"])
+            repo = str(t["repo"])
+            pinned = str(t["pinned_commit_sha"])
+            badge_url = str(t.get("public_site_badge_url") or t.get("badge_url"))
+            camo_urls = list(t.get("active_camo_urls") or [])
+            head_sha = None
+            probe_status = "UNAVAILABLE"
+            upstream_ok = False
+            try:
+                req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits?per_page=1", headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    if resp.status == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+                            cand_sha = payload[0].get("sha")
+                            if isinstance(cand_sha, str) and re.fullmatch(r"[0-9a-f]{40}", cand_sha):
+                                head_sha = cand_sha
+                                probe_status = "PINNED_CURRENT" if head_sha == pinned else "HEAD_MOVED"
+                                upstream_ok = True
+                            else:
+                                probe_status = "PROBE_ERROR:INVALID_HEAD_SHA"
+                        else:
+                            probe_status = "PROBE_ERROR:EMPTY_COMMITS_RESPONSE"
+                    else:
+                        probe_status = f"PROBE_ERROR:HTTP_{resp.status}"
+            except Exception as exc:
+                probe_status = f"PROBE_ERROR:{type(exc).__name__}"
+            if not upstream_ok:
+                boot_failed = True
+
+            exp_svg_sha = ""
+            badge_ok = False
+            try:
+                st_b, b_bytes = http_get_bytes(badge_url)
+                exp_svg_sha = sha256_hex(b_bytes)
+                badge_ok = (st_b == 200 and len(b_bytes) > 0)
+            except Exception:
+                badge_ok = False
+            if not badge_ok:
+                boot_camo_drift = True
+
+            camo_checks: list[dict[str, Any]] = []
+            if not camo_urls:
+                boot_camo_drift = True
+            for cu in camo_urls:
+                cu_s = str(cu)
+                c_ok = False
+                c_sha = ""
+                if not cu_s.startswith("https://camo.githubusercontent.com/"):
+                    boot_camo_drift = True
+                    camo_checks.append({"camo_url": cu_s, "expected_svg_sha256": exp_svg_sha, "got_svg_sha256": "", "ok": False})
+                    continue
+                try:
+                    st_c, gbytes = http_get_bytes(cu_s)
+                    c_sha = sha256_hex(gbytes)
+                    c_ok = (st_c == 200 and badge_ok and c_sha == exp_svg_sha)
+                except Exception:
+                    c_ok = False
+                if not c_ok:
+                    boot_camo_drift = True
+                camo_checks.append({"camo_url": cu_s, "expected_svg_sha256": exp_svg_sha, "got_svg_sha256": c_sha, "ok": c_ok})
+
+            boot_results.append({
+                "slug": slug,
+                "repo": repo,
+                "pinned_commit_sha": pinned,
+                "upstream_head_sha": head_sha,
+                "probe_status": probe_status,
+                "upstream_probe_ok": upstream_ok,
+                "camo_checks": camo_checks,
+            })
+
+        if read_bytes_nofollow(index_path) != idx_bytes:
+            raise RuntimeError("Protocol violation: ratings/index.json mutated during bootstrap probe")
+        now_utc = fmt_utc(_utc_now(now_override))
+        ok_all = (not boot_failed) and (not boot_camo_drift)
+        exit_code = 0 if ok_all else 10
+        if ok_all and emit_heartbeat_path is not None:
+            hb_payload = {
+                "schema_version": "redcrag-probe-heartbeat/1.0",
+                "run_id": eff_run_id,
+                "run_attempt": eff_run_attempt,
+                "artifact_name": f"probe-heartbeat-run-{eff_run_id}-attempt-{eff_run_attempt}",
+                "probe_completed_at_utc": now_utc,
+                "exit_code": 0,
+                "probe_branch": "p1_bootstrap_probe",
+                "per_slug_results": boot_results,
+            }
+            emit_heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+            emit_heartbeat_path.write_bytes(canonical_json_bytes_pretty(hb_payload))
+        elif (not ok_all) and emit_drift_report_path is not None:
+            dr_payload = {
+                "schema_version": "redcrag-drift-report/1.0",
+                "run_id": eff_run_id,
+                "run_attempt": eff_run_attempt,
+                "artifact_name": f"drift-report-run-{eff_run_id}-attempt-{eff_run_attempt}",
+                "probe_completed_at_utc": now_utc,
+                "exit_code": 10,
+                "probe_branch": "p1_bootstrap_probe",
+                "drifted_slugs": [],
+                "pending_confirmation_slugs": [],
+                "stale_all_overdue": bool(boot_failed),
+                "overdue_reason": "bootstrap_probe_or_camo_failed",
+                "per_slug_results": boot_results,
+            }
+            emit_drift_report_path.parent.mkdir(parents=True, exist_ok=True)
+            emit_drift_report_path.write_bytes(canonical_json_bytes_pretty(dr_payload))
+        report = {
+            "mode": "check_upstream_readonly",
+            "probe_branch": "p1_bootstrap_probe",
+            "release_phase": rel_phase,
+            "checked_records": len(boot_results),
+            "camo_drift_detected": boot_camo_drift,
+            "probe_failed": boot_failed,
+            "results": boot_results,
+            "index_unchanged": True,
+        }
+        return exit_code, report
+
+    # Overlay check for condition 5: PENDING_PUBLIC_CONFIRMATION
+    pending_confirmation_slugs: list[str] = []
+    if overlay_path is not None and overlay_path.exists():
+        ov_doc = loads_strict_json(read_bytes_nofollow(overlay_path).decode("utf-8"), label="downgrade-state-overlay.json")
+        latest_state_by_slug: dict[str, str] = {}
+        for d_ent in ov_doc.get("downgrades") or []:
+            if isinstance(d_ent, dict) and d_ent.get("slug"):
+                latest_state_by_slug[str(d_ent["slug"])] = str(d_ent.get("public_confirmation_state") or "")
+        pending_confirmation_slugs = sorted(s for s, st in latest_state_by_slug.items() if st == "pending_public_confirmation")
+
     results: list[dict[str, Any]] = []
+    drifted_slugs_set: set[str] = set()
+    trigger_conditions: set[str] = set()
     camo_drift = False
+    probe_failed = False
+
+    if pending_confirmation_slugs:
+        trigger_conditions.add("PENDING_PUBLIC_CONFIRMATION")
 
     all_items: list[tuple[str, dict[str, Any]]] = [("current", r) for r in idx_data.get("records", [])]
     for h in idx_data.get("historical_records", []):
@@ -834,19 +1640,89 @@ def check_upstream_readonly(
         slug = str(rec.get("slug") or "")
         rid = str(rec.get("id") or "")
         pinned = rec.get("commit_sha") or rec.get("tested_commit_sha") or ""
+        op_state = (rec.get("lifecycle_overlay") or {}).get("operational_state")
+        is_rated_live = (kind == "current" and op_state == "live_monitored" and rec.get("rating_mode") not in P0_ALLOWED_MODES)
+
         api_url = f"https://api.github.com/repos/{repo}/commits?per_page=1"
         head_sha = None
+        upstream_event_at_utc = None
         probe_status = "UNAVAILABLE"
-        try:
-            req = urllib.request.Request(api_url, headers=headers, method="GET")
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                if resp.status == 200:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
-                        head_sha = payload[0].get("sha")
-                        probe_status = "PINNED_CURRENT" if head_sha == pinned else "HEAD_MOVED"
-        except Exception as exc:
-            probe_status = f"PROBE_ERROR:{type(exc).__name__}"
+        sensitive_paths_changed: list[str] = []
+        new_release_tag: str | None = None
+
+        # Only query upstream API for active rated/legacy records (or all in pure p0_archive)
+        if kind == "current" and (rel_phase == "p0_archive" or rec.get("rating_mode") not in P0_ALLOWED_MODES):
+            try:
+                req = urllib.request.Request(api_url, headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    if resp.status == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+                            cand_sha = payload[0].get("sha")
+                            if isinstance(cand_sha, str) and re.fullmatch(r"[0-9a-f]{40}", cand_sha):
+                                head_sha = cand_sha
+                                commit_meta = payload[0].get("commit") or {}
+                                committer = commit_meta.get("committer") or commit_meta.get("author") or {}
+                                if isinstance(committer.get("date"), str):
+                                    upstream_event_at_utc = committer["date"]
+                                probe_status = "PINNED_CURRENT" if head_sha == pinned else "HEAD_MOVED"
+                            else:
+                                probe_status = "PROBE_ERROR:INVALID_HEAD_SHA"
+                        else:
+                            probe_status = "PROBE_ERROR:EMPTY_COMMITS_RESPONSE"
+                    else:
+                        probe_status = f"PROBE_ERROR:HTTP_{resp.status}"
+            except Exception as exc:
+                probe_status = f"PROBE_ERROR:{type(exc).__name__}"
+            if need_audited and is_rated_live and (not head_sha or probe_status.startswith("PROBE_ERROR:") or probe_status == "UNAVAILABLE"):
+                probe_failed = True
+                trigger_conditions.add("PROBE_FAILED_OR_OVERDUE")
+
+            if need_audited and is_rated_live and probe_status == "HEAD_MOVED" and head_sha:
+                drifted_slugs_set.add(slug)
+                trigger_conditions.add("HEAD_MOVED")
+                # Condition 3: SENSITIVE_PATH_CHANGED via compare API
+                try:
+                    cmp_url = f"https://api.github.com/repos/{repo}/compare/{pinned}...{head_sha}"
+                    creq = urllib.request.Request(cmp_url, headers=headers, method="GET")
+                    with urllib.request.urlopen(creq, timeout=10.0) as cresp:
+                        if cresp.status == 200:
+                            cmp_doc = json.loads(cresp.read().decode("utf-8"))
+                            if isinstance(cmp_doc, dict):
+                                for fobj in cmp_doc.get("files") or []:
+                                    fname = str(fobj.get("filename") or "")
+                                    if _is_sensitive_repo_path(fname):
+                                        sensitive_paths_changed.append(fname)
+                                if sensitive_paths_changed:
+                                    trigger_conditions.add("SENSITIVE_PATH_CHANGED")
+                except Exception:
+                    pass
+
+            # Condition 2: NEW_RELEASE check (safe against 404 or non-dict mock payloads)
+            if need_audited and is_rated_live:
+                try:
+                    rel_url = f"https://api.github.com/repos/{repo}/releases/latest"
+                    rreq = urllib.request.Request(rel_url, headers=headers, method="GET")
+                    with urllib.request.urlopen(rreq, timeout=10.0) as rresp:
+                        if rresp.status == 200:
+                            rel_doc = json.loads(rresp.read().decode("utf-8"))
+                            if isinstance(rel_doc, dict) and isinstance(rel_doc.get("published_at"), str):
+                                rel_pub_dt = parse_utc(rel_doc["published_at"])
+                                ref_ts = (rec.get("lifecycle_overlay") or {}).get("updated_at_utc")
+                                if isinstance(ref_ts, str) and "T" in ref_ts and rel_pub_dt > parse_utc(ref_ts):
+                                    new_release_tag = str(rel_doc.get("tag_name") or "latest")
+                                    if upstream_event_at_utc is None:
+                                        upstream_event_at_utc = rel_doc["published_at"]
+                                    drifted_slugs_set.add(slug)
+                                    trigger_conditions.add("NEW_RELEASE")
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        probe_failed = True
+                        trigger_conditions.add("PROBE_FAILED_OR_OVERDUE")
+                except Exception:
+                    pass
+        else:
+            probe_status = "ARCHIVE_SKIPPED"
 
         camo_checks: list[dict[str, Any]] = []
         if need_audited:
@@ -871,6 +1747,9 @@ def check_upstream_readonly(
                     c_ok = False
                 if not c_ok:
                     camo_drift = True
+                    trigger_conditions.add("CAMO_DRIFT")
+                    if kind == "current" and is_rated_live:
+                        drifted_slugs_set.add(slug)
                 camo_checks.append({"camo_url": cu, "expected_svg_sha256": exp_svg_sha, "got_svg_sha256": c_sha, "ok": c_ok})
 
         results.append({
@@ -880,22 +1759,104 @@ def check_upstream_readonly(
             "repo": repo,
             "pinned_commit_sha": pinned,
             "upstream_head_sha": head_sha,
-            "operational_state": (rec.get("lifecycle_overlay") or {}).get("operational_state"),
+            "upstream_event_at_utc": upstream_event_at_utc,
+            "operational_state": op_state,
             "probe_status": probe_status,
+            "new_release_tag": new_release_tag,
+            "sensitive_paths_changed": sensitive_paths_changed,
             "camo_checks": camo_checks,
         })
 
+    # Condition 6: Heartbeat overdue >= 3.5h (210 min) check
+    now_dt = _utc_now(now_override)
+    now_utc = fmt_utc(now_dt)
+    stale_all_overdue = False
+    overdue_reason: str | None = None
+    hb_status = "missing_or_unreadable"
+    hb_utc: str | None = None
+
+    if need_audited:
+        if last_heartbeat_utc is not None:
+            hb_status = "present"
+            hb_utc = last_heartbeat_utc
+        elif check_actions_heartbeat:
+            gh_repo = github_repo or os.environ.get("GITHUB_REPOSITORY", "joy7758/redcrag")
+            hb_status, hb_utc = _fetch_latest_valid_heartbeat_utc(gh_repo, headers)
+
+        if hb_status == "present" and hb_utc is not None:
+            age_h = (now_dt - parse_utc(hb_utc)).total_seconds() / 3600.0
+            if age_h >= float(heartbeat_overdue_hours):
+                stale_all_overdue = True
+                overdue_reason = f"heartbeat_overdue_{age_h:.2f}h_ge_{heartbeat_overdue_hours}h"
+                trigger_conditions.add("PROBE_FAILED_OR_OVERDUE")
+        elif check_actions_heartbeat:
+            stale_all_overdue = True
+            overdue_reason = "no_valid_probe_heartbeat_artifact"
+            trigger_conditions.add("PROBE_FAILED_OR_OVERDUE")
+
+        if probe_failed:
+            stale_all_overdue = True
+            overdue_reason = overdue_reason or "upstream_probe_error"
+            trigger_conditions.add("PROBE_FAILED_OR_OVERDUE")
+
     if read_bytes_nofollow(index_path) != idx_bytes:
         raise RuntimeError("Protocol violation: ratings/index.json mutated during readonly upstream probe")
+
+    drifted_slugs = sorted(drifted_slugs_set)
+    any_action = bool(drifted_slugs or pending_confirmation_slugs or stale_all_overdue or camo_drift or probe_failed)
+    probe_branch = "p1_live_probe" if rel_phase == "p1_live_monitored" else "p0_readonly_probe"
+
+    if not any_action and emit_heartbeat_path is not None:
+        hb_payload = {
+            "schema_version": "redcrag-probe-heartbeat/1.0",
+            "run_id": eff_run_id,
+            "run_attempt": eff_run_attempt,
+            "artifact_name": f"probe-heartbeat-run-{eff_run_id}-attempt-{eff_run_attempt}",
+            "probe_completed_at_utc": now_utc,
+            "exit_code": 0,
+            "probe_branch": probe_branch,
+            "per_slug_results": [r for r in results if r["kind"] == "current" and r["probe_status"] != "ARCHIVE_SKIPPED"],
+        }
+        emit_heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+        emit_heartbeat_path.write_bytes(canonical_json_bytes_pretty(hb_payload))
+
+    if any_action and emit_drift_report_path is not None:
+        dr_payload = {
+            "schema_version": "redcrag-drift-report/1.0",
+            "run_id": eff_run_id,
+            "run_attempt": eff_run_attempt,
+            "artifact_name": f"drift-report-run-{eff_run_id}-attempt-{eff_run_attempt}",
+            "probe_completed_at_utc": now_utc,
+            "exit_code": 10,
+            "probe_branch": probe_branch,
+            "drifted_slugs": drifted_slugs,
+            "pending_confirmation_slugs": pending_confirmation_slugs,
+            "stale_all_overdue": stale_all_overdue,
+            "overdue_reason": overdue_reason,
+            "heartbeat_overdue_hours": float(heartbeat_overdue_hours),
+            "last_known_heartbeat_status": hb_status,
+            "last_known_heartbeat_utc": hb_utc if hb_status == "present" else None,
+            "trigger_conditions": sorted(trigger_conditions),
+            "per_slug_results": results,
+        }
+        emit_drift_report_path.parent.mkdir(parents=True, exist_ok=True)
+        emit_drift_report_path.write_bytes(canonical_json_bytes_pretty(dr_payload))
+
     report = {
         "mode": "check_upstream_readonly",
+        "probe_branch": probe_branch,
         "release_phase": rel_phase,
         "checked_records": len(results),
         "camo_drift_detected": camo_drift,
+        "drifted_slugs": drifted_slugs,
+        "pending_confirmation_slugs": pending_confirmation_slugs,
+        "stale_all_overdue": stale_all_overdue,
+        "overdue_reason": overdue_reason,
+        "trigger_conditions": sorted(trigger_conditions),
         "results": results,
         "index_unchanged": True,
     }
-    return (1 if camo_drift else 0), report
+    return (10 if any_action else 0), report
 
 
 def run_drill() -> int:
@@ -1086,18 +2047,18 @@ def run_drill() -> int:
                 if camo_state["bytes"] != revoked_svg:
                     raise RuntimeError("Drill case 3 failed to purge Camo before overdue failure exit")
 
-                # Case 4: stale (zero-grace required by v1.7.0 Iron Rule 12(4)) -> purges Camo first, NEVER WITHIN_SLA
+                # Case 4a: stale within Constitution v1.8.0 6h SLA -> purges Camo & WITHIN_SLA
                 (svg_dir / "fzf.svg").write_bytes(stale_svg)
                 (proj_dir / "index.html").write_bytes(page_stale_html)
                 mp4 = _write_manifest()
-                att_legacy_p = root / "drill-legacy-att.json"
-                att_legacy_p.write_text(json.dumps({
-                    "constitutional_waiver": {"authorized_static_stale_sla_hours": 24},
+                att_v18_p = root / "drill-v18-att.json"
+                att_v18_p.write_text(json.dumps({
+                    "governance_authorization": {"authorized_static_stale_sla_hours": 6},
                     "revocation_sla_hours": 24,
                 }), encoding="utf-8")
                 camo_state["bytes"] = starred_svg
                 idx_p.write_text(json.dumps({
-                    "transparency_ledger": {"batch_id": "drill-04"},
+                    "transparency_ledger": {"batch_id": "drill-04a"},
                     "historical_records": [],
                     "records": [{
                         "id": "fzf-ed173e7", "slug": "fzf", "repo": "junegunn/fzf", "commit_sha": csha,
@@ -1111,23 +2072,66 @@ def run_drill() -> int:
                         },
                     }],
                 }), encoding="utf-8")
-                rc4, r4 = verify_and_purge_batch(
+                rc4a, r4a = verify_and_purge_batch(
                     index_path=idx_p, inventory_path=inv_p, manifest_path=mp4, site_root_dir=site_dir,
-                    attestation_path=att_legacy_p, receipt_log_path=log_p, drill=True, now_override=now,
+                    attestation_path=att_v18_p, receipt_log_path=log_p, drill=True, now_override=now,
                 )
-                if rc4 == 0 or r4[0]["sla_status"] != "SLA_BREACH_OVERDUE" or r4[0]["sla_budget_hours"] != 0.0 or r4[0].get("zero_grace_enforcement_missing") is not True:
-                    raise RuntimeError(f"Drill case 4 failed: rc={rc4}, r={r4}")
+                if rc4a != 0 or r4a[0]["sla_status"] != "WITHIN_SLA" or r4a[0]["sla_budget_hours"] != 6.0:
+                    raise RuntimeError(f"Drill case 4a failed: rc={rc4a}, r={r4a}")
                 if camo_state["bytes"] != stale_svg:
-                    raise RuntimeError("Drill case 4 failed to purge Camo before zero-grace stale failure exit")
+                    raise RuntimeError("Drill case 4a failed to purge Camo")
+
+                # Case 4b: stale overdue (>6h) -> purges Camo first, logs SLA_BREACH_OVERDUE, exits non-zero
+                camo_state["bytes"] = starred_svg
+                idx_p.write_text(json.dumps({
+                    "transparency_ledger": {"batch_id": "drill-04b"},
+                    "historical_records": [],
+                    "records": [{
+                        "id": "fzf-ed173e7", "slug": "fzf", "repo": "junegunn/fzf", "commit_sha": csha,
+                        "sla_clock_start_utc": fmt_utc(now - dt.timedelta(hours=7)),
+                        "lifecycle_overlay": {
+                            "operational_state": "stale",
+                            "drift_detected_at_utc": fmt_utc(now - dt.timedelta(hours=7)),
+                            "public_site_badge_url": f"{origin}/ratings/badges/fzf.svg",
+                            "public_site_page_url": f"{origin}/projects/fzf/",
+                            "camo_purge_urls": [f"{origin}/camo/fzf"],
+                        },
+                    }],
+                }), encoding="utf-8")
+                rc4b, r4b = verify_and_purge_batch(
+                    index_path=idx_p, inventory_path=inv_p, manifest_path=mp4, site_root_dir=site_dir,
+                    attestation_path=att_v18_p, receipt_log_path=log_p, drill=True, now_override=now,
+                )
+                if rc4b == 0 or r4b[0]["sla_status"] != "SLA_BREACH_OVERDUE" or r4b[0]["sla_budget_hours"] != 6.0 or r4b[0]["sla_breach_incident"] is not True:
+                    raise RuntimeError(f"Drill case 4b failed: rc={rc4b}, r={r4b}")
+                if camo_state["bytes"] != stale_svg:
+                    raise RuntimeError("Drill case 4b failed to purge Camo before overdue failure exit")
+
+                # Case 4c: Legacy v1.5 constitutional_waiver MUST be hard-rejected before any HTTP request
+                att_legacy_p = root / "drill-legacy-att.json"
+                att_legacy_p.write_text(json.dumps({
+                    "constitutional_waiver": {"authorized_static_stale_sla_hours": 24},
+                    "revocation_sla_hours": 24,
+                }), encoding="utf-8")
+                legacy_rejected = False
+                try:
+                    verify_and_purge_batch(
+                        index_path=idx_p, inventory_path=inv_p, manifest_path=mp4, site_root_dir=site_dir,
+                        attestation_path=att_legacy_p, receipt_log_path=log_p, drill=True, now_override=now,
+                    )
+                except ValueError:
+                    legacy_rejected = True
+                if not legacy_rejected:
+                    raise RuntimeError("Drill case 4c failed: legacy v1.5 constitutional_waiver was not rejected")
             finally:
                 httpd.shutdown()
 
-    print(json.dumps({"drill": "PASS", "checks": ["PROMOTION_READBACK_OK", "WITHIN_SLA", "SLA_BREACH_OVERDUE", "STALE_ZERO_GRACE_BREACH", "INDEX_UNCHANGED"]}))
+    print(json.dumps({"drill": "PASS", "checks": ["PROMOTION_READBACK_OK", "WITHIN_SLA", "SLA_BREACH_OVERDUE", "STALE_WITHIN_6H_SLA", "STALE_OVERDUE_GT_6H", "LEGACY_V15_WAIVER_REJECTED", "INDEX_UNCHANGED"]}))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="RedCrag Freshness & Camo Cache Verifier (Protocol v2.1)")
+    parser = argparse.ArgumentParser(description="RedCrag Freshness & Camo Cache Verifier (Protocol v2.1 / Phase 3.3)")
     parser.add_argument("--index", type=Path, default=Path("ratings/index.json"))
     parser.add_argument("--inventory", type=Path, default=None)
     parser.add_argument("--manifest", type=Path, default=None)
@@ -1140,6 +2144,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prior-readback-log", type=Path, default=None)
     parser.add_argument("--expected-prior-readback-log-sha256", type=str, default=None)
     parser.add_argument("--drift-events", type=Path, default=None)
+    parser.add_argument("--probe-targets", type=Path, default=None)
+    parser.add_argument("--overlay", type=Path, default=None)
+    parser.add_argument("--baseline-index", type=Path, default=None)
+    parser.add_argument("--baseline-manifest", type=Path, default=None)
+    parser.add_argument("--baseline-homepage", type=Path, default=None)
+    parser.add_argument("--baseline-all-jsonl-gz", type=Path, default=None)
+    parser.add_argument("--repo-root", type=Path, default=None)
+    parser.add_argument("--promotion-manifest", type=Path, default=None)
+    parser.add_argument("--emit-drift-report", type=Path, default=None)
+    parser.add_argument("--emit-heartbeat", type=Path, default=None)
+    parser.add_argument("--check-heartbeat-overdue-hours", type=float, default=3.5)
+    parser.add_argument("--last-heartbeat-utc", type=str, default=None)
+    parser.add_argument("--check-actions-heartbeat", action="store_true")
+    parser.add_argument("--github-repo", type=str, default=None)
+    parser.add_argument("--run-id", type=int, default=None)
+    parser.add_argument("--run-attempt", type=int, default=None)
     parser.add_argument("--receipt-log", type=Path, default=Path("camo-purge-receipts.jsonl"))
     parser.add_argument("--purge-camo", action="store_true")
     parser.add_argument("--verify-readback", action="store_true")
@@ -1159,6 +2179,21 @@ def main(argv: list[str] | None = None) -> int:
             attestation_path=args.attestation,
             expected_attestation_sha256=args.expected_attestation_sha256,
             require_audited_inputs=args.require_audited_inputs,
+            probe_targets_path=args.probe_targets,
+            overlay_path=args.overlay,
+            baseline_index_path=args.baseline_index,
+            baseline_manifest_path=args.baseline_manifest,
+            baseline_homepage_path=args.baseline_homepage,
+            baseline_all_jsonl_gz_path=args.baseline_all_jsonl_gz,
+            repo_root=args.repo_root,
+            emit_drift_report_path=args.emit_drift_report,
+            emit_heartbeat_path=args.emit_heartbeat,
+            heartbeat_overdue_hours=args.check_heartbeat_overdue_hours,
+            last_heartbeat_utc=args.last_heartbeat_utc,
+            check_actions_heartbeat=args.check_actions_heartbeat,
+            github_repo=args.github_repo,
+            run_id=args.run_id,
+            run_attempt=args.run_attempt,
         )
         print(json.dumps(rep, indent=2, ensure_ascii=False))
         return rc
@@ -1175,6 +2210,10 @@ def main(argv: list[str] | None = None) -> int:
         prior_readback_log_path=args.prior_readback_log,
         expected_prior_readback_log_sha256=args.expected_prior_readback_log_sha256,
         drift_events_path=args.drift_events,
+        overlay_path=args.overlay,
+        baseline_index_path=args.baseline_index,
+        repo_root=args.repo_root,
+        promotion_manifest_path=args.promotion_manifest,
         receipt_log_path=args.receipt_log,
         purge_camo=args.purge_camo,
         verify_readback=args.verify_readback,
